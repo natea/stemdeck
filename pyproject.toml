@@ -124,6 +124,22 @@ dependencies = [
     # asked for.
     "mido>=1.3; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "music21>=9.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    # On-demand chord detection (openspec change add-chord-recognition): the
+    # ISMIR 2019 large-vocabulary chord model from Music X Lab, packaged for
+    # inference by openmirlab (the group behind all-in-one-infer). MIT for
+    # code and weights; the five checkpoints (28 MB) are package data in the
+    # wheel, so nothing is downloaded on first use. Pinned exactly: 1.1.0 is
+    # the last release on PyPI (the project's GitHub head needs torch 2.13),
+    # and the wheel carries pickled weight tables, so the hash uv.lock records
+    # for this one file is what is trusted. Needs only torch>=2.0 and
+    # numpy>=1.19, so Intel macOS has it too. Imported only inside
+    # app/pipeline/chords_worker.py. See docs/models.md.
+    "lv-chordia==1.1.0",
+    # lv-chordia imports pydub, which imports the standard library's audioop.
+    # Python 3.13 removed it, and pydub has no release since. audio-separator
+    # already brings this stand-in where it is installed; named here so Intel
+    # macOS, which has no audio-separator, gets it too.
+    "audioop-lts>=0.2.1; python_version >= '3.13'",
 ]
 
 [project.optional-dependencies]

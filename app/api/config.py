@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import importlib.util
 import platform
 import sys
+from pathlib import Path
 
 from fastapi import APIRouter
 
 from app.core.config import (
+    CHORDS_CHECKPOINT_DIR,
     EXTRA_STEM_NAMES,
     QUANTIZE_PARTS,
     QUANTIZE_PARTS_DEFAULT,
@@ -36,9 +39,26 @@ def get_config() -> dict:
         # The resolutions the quantised exports accept, and the default.
         "quantize_parts": list(QUANTIZE_PARTS),
         "quantize_parts_default": QUANTIZE_PARTS_DEFAULT,
+        # Chord detection (POST /api/jobs/{id}/chords). False where the
+        # detector or its model files are not installed: the client then
+        # offers no control to detect with.
+        "chords_available": chords_available(),
     }
 
 
 def transcription_available() -> bool:
     """Whether this install can transcribe stems at all."""
     return not (sys.platform == "darwin" and platform.machine() == "x86_64")
+
+
+def chords_available() -> bool:
+    """Whether this install can detect chords: the lv-chordia package is
+    there, and so is the folder its wheel installs the checkpoints to. Finds
+    the package without importing it (app/pipeline/chords_worker.py is the
+    only place that does)."""
+    try:
+        if importlib.util.find_spec("lv_chordia") is None:
+            return False
+    except (ImportError, ValueError):
+        return False
+    return Path(sys.prefix).joinpath(*CHORDS_CHECKPOINT_DIR).is_dir()

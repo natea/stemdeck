@@ -32,6 +32,7 @@ import { initHelpMode } from "./helpMode.js";
 import { initVideoTake } from "./video/videoTake.js";
 import { initMasterPanel } from "./masterPanel.js";
 import { initNotation } from "./notation/notation.js";
+import { initChordStrip } from "./chords/chordStrip.js";
 import { initModeUi } from "./modeUi.js";
 import { initKaraoke, isKaraokeOpen } from "./karaoke/karaoke.js";
 import { initStreamer, isStreamerOpen, isStreamerTakeOpen } from "./streamer/streamer.js";
@@ -541,6 +542,9 @@ initMasterPanel();
 // The Notation drawer (notation/notation.js). Its chip stays hidden where
 // transcription cannot run.
 initNotation().catch((e) => console.warn("[notation] setup failed:", e));
+// The Chords strip (Labs, chords/chordStrip.js). Its rail button stays hidden
+// where chords cannot be detected and the open song has none.
+initChordStrip();
 initModeUi();
 initMixMode();
 initModeStems();

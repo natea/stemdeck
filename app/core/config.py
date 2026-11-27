@@ -546,6 +546,63 @@ TRANSCRIPTION_WATCHDOG_POLL_SEC = 30
 # instead of being handed to a model, which would turn separation residue into
 # ghost notes.
 TRANSCRIBE_SILENCE_PEAK = 1e-3
+
+# On-demand chord detection (openspec change add-chord-recognition): lv-chordia
+# on the whole song, in a worker of its own (app/pipeline/chords_worker.py).
+# See docs/models.md for the license basis.
+#
+# Which of the package's chord lists the decoder may answer from. "full" has
+# 172 chord types (sixths, altered dominants, minor-major sevenths, ...);
+# "submission", the package's own default, has 25. The other two are here for
+# comparison runs: STEMDECK_CHORDS_VOCABULARY=submission.
+CHORDS_VOCABULARIES: tuple[str, ...] = ("full", "submission", "ismir2017")
+CHORDS_VOCABULARY_DEFAULT = "full"
+
+
+def chords_vocabulary(environ: Mapping[str, str] | None = None) -> str:
+    """The chord list in use. A value that names none is ignored: a typo must
+    not turn detection off."""
+    env = os.environ if environ is None else environ
+    raw = env.get("STEMDECK_CHORDS_VOCABULARY", "").strip().lower()
+    return raw if raw in CHORDS_VOCABULARIES else CHORDS_VOCABULARY_DEFAULT
+
+
+CHORDS_VOCABULARY = chords_vocabulary()
+CHORDS_ENGINE = "lv-chordia"
+# The shortest chord the detected timeline keeps as its own entry, in beats. A
+# shorter one is given to its neighbours (app/pipeline/chord_snap.py).
+CHORDS_MIN_BEATS = 1.0
+# Longest silence from the chord worker before it is stopped. A song takes 15
+# to 40 seconds on a laptop CPU; this is for a machine that is swapping.
+TIMEOUT_CHORDS = max(30, _env_int("STEMDECK_TIMEOUT_CHORDS", 900))
+CHORDS_WATCHDOG_POLL_SEC = 10
+# What the worker hands the model: the song summed to one channel at the rate
+# the model resamples to anyway (lv_chordia.settings.DEFAULT_SR).
+CHORDS_SAMPLE_RATE = 22050
+# The five checkpoints of the ensemble, by file name under
+# <prefix>/share/lv-chordia/cache_data, with the SHA-256 of each as shipped in
+# the lv-chordia 1.1.0 wheel. Checked before the model loads: the release
+# builds install from pyproject.toml, not from uv.lock, so the lock's hash of
+# the wheel does not cover them, and on torch 2.2 (Intel macOS) a checkpoint
+# is loaded with full unpickling.
+CHORDS_CHECKPOINT_DIR = ("share", "lv-chordia", "cache_data")
+CHORDS_CHECKPOINT_SHA256: dict[str, str] = {
+    "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s0.best.sdict": (
+        "921b42d5d1cf9ce1c0c0e45a74d409b8066e0acec46058ef74e24ee0fb540761"
+    ),
+    "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s1.best.sdict": (
+        "bcb75859e0efa256696cf5da396b320093317b9b1d9560c304f46c25fe1f8b17"
+    ),
+    "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s2.best.sdict": (
+        "acddf85c3fff29954c4877021177d72e2cba9f729ce80c1010f054c477bf3f61"
+    ),
+    "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s3.best.sdict": (
+        "65d81a3ab73435aaaade586981b4cabdf57b8953d76052703e6968c32ef8421c"
+    ),
+    "joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s4.best.sdict": (
+        "5ff6b0ec85640e17a09a9b3de68c93fdd45adc24488e8fa9be5715c28d561122"
+    ),
+}
 # YourMT3+ checkpoint: the published "YPTF.MoE+Multi (noPS)" model, the one
 # mt3-infer defaults to. Fetched from the authors' Hugging Face model
 # repository and checked against this SHA-256 before it is loaded.

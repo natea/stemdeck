@@ -310,6 +310,11 @@
       "why": "The phone page and the QR code that opens it",
       "paths": ["static/mobile/**", "static/js/shared/**", "app/api/qr.py"],
       "specs": ["mobile-transpose", "mobile-vocal-mode", "network-transpose-warning", "library-order"]
+    },
+    {
+      "why": "The Chords strip (Labs): detection, the timeline on beats, chord symbols and corrections",
+      "paths": ["static/js/chords/**", "static/js/harmony/**", "static/css/chords.css", "app/api/chords.py", "app/pipeline/chords.py", "app/pipeline/chords_worker.py", "app/pipeline/chord_labels.py", "app/pipeline/chord_snap.py"],
+      "specs": ["chords", "help-mode"]
     }
   ]
 }

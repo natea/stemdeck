@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.core.chord_outcome import INTERRUPTED as CHORDS_INTERRUPTED
+from app.core.chord_outcome import message_for as chords_message_for
 from app.core.config import AUDIO_TAG_LYRICS_MAX_CHARS, AUDIO_TAG_MAX_CHARS
 from app.core.transcription_outcome import INTERRUPTED as TRANSCRIPTION_INTERRUPTED
 from app.core.transcription_outcome import message_for as transcription_message_for
@@ -424,6 +426,20 @@ class Job:
     #  "finished": [names whose result is in]}.
     # None when no run is in progress. Never saved: it describes a process.
     transcription_progress: dict[str, Any] | None = None
+    # On-demand chord detection (POST .../chords), a post-hoc action on a
+    # "done" job like transcription: the whole song to a chord timeline, kept
+    # in stems/chords.json. "error" means the last run did not finish (a
+    # cancel, a stall, a failure, the app closing); the song is untouched and
+    # keeps whatever chords it had.
+    chords: Literal["none", "running", "done", "error"] = "none"
+    # Why the last run did not finish, while chords is "error": one of
+    # app.core.chord_outcome.CODES. None otherwise.
+    chords_reason: str | None = None
+    # Where a running detection is, for the strip that watches it:
+    # {"phase": "starting" | "mixing" | "loading" | "detecting" | "finishing",
+    #  "percent": 0-100 or None (detecting only)}.
+    # None when no run is in progress. Never saved: it describes a process.
+    chords_progress: dict[str, Any] | None = None
     # When the user put this job in the Trash, or None if they have not.
     #
     # Server-side on purpose. The Trash used to live only in the browser's
@@ -535,19 +551,25 @@ class Job:
             "transcription_progress": (
                 self.transcription_progress if self.transcription == "running" else None
             ),
+            "chords": self.chords,
+            "chords_reason": self.chords_reason,
+            # The API's own fallback sentence, as for transcription above.
+            "chords_message": chords_message_for(self.chords_reason),
+            "chords_progress": self.chords_progress if self.chords == "running" else None,
             "trashed_at": self.trashed_at,
             "favorite": self.favorite,
             "created_at": self.created_at,
         }
 
     def post_hoc_running(self) -> bool:
-        """A stem fill, a vocal split or a transcription is working in this
-        song's folder. The queue statuses do not show it: the song stays
+        """A stem fill, a vocal split, a transcription or a chord detection is
+        working in this song's folder. The queue statuses do not show it: the song stays
         "done" meanwhile."""
         return (
             self.stem_fill == "running"
             or self.vocal_split == "running"
             or self.transcription == "running"
+            or self.chords == "running"
         )
 
     def to_queue_state(self) -> dict[str, Any]:
@@ -606,11 +628,28 @@ class Job:
             job.stage_message = "Done"
         if not isinstance(job.transcription_stems, dict):
             job.transcription_stems = None
+        # Saved while a chord detection ran, so the process ended before it
+        # did. Left "running", every later attempt was refused.
+        if job.chords == "running":
+            job.chords = "error"
+            job.chords_reason = CHORDS_INTERRUPTED
+            job.stage_message = "Done"
+        if job.chords not in ("none", "done", "error"):
+            job.chords = "none"
+        if not isinstance(job.chords_reason, str):
+            job.chords_reason = None
         return job
 
 
 _JOB_FIELDS = frozenset(
     f.name
     for f in dataclasses.fields(Job)
-    if f.name not in ("cancel_requested", "stop_requested", "version", "transcription_progress")
+    if f.name
+    not in (
+        "cancel_requested",
+        "stop_requested",
+        "version",
+        "transcription_progress",
+        "chords_progress",
+    )
 )

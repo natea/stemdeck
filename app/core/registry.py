@@ -46,7 +46,7 @@ logger = logging.getLogger("stemdeck.registry")
 
 REGISTRY_VERSION = 2
 
-Operation = Literal["pipeline", "fill", "split", "retime", "transcribe"]
+Operation = Literal["pipeline", "fill", "split", "retime", "transcribe", "chords"]
 
 _jobs: dict[str, Job] = {}
 # Active subprocesses keyed by job id and operation. Lets POST /cancel

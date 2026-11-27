@@ -160,6 +160,7 @@ In Performance mode:
 - **Song and artist details** from MusicBrainz, Wikipedia and, optionally, Discogs.
 - **The notes of each part** (experimental), transcribed on demand: a pitch tracker for vocals and bass, a piano model for piano, and a multi-instrument model for guitar, drums and the rest. Not on Intel Macs.
 - **Sheet music and tab that follow the song** (experimental). The **Notation** view shows the transcribed parts as sheet music under the lanes, with a cursor on the bar you are hearing, at any speed and inside a loop. Click a bar to go there. Guitar and bass can be shown as **staff, tab, or both**, in standard tuning, drop D, half step down and others, or strings you type in, with a **capo**. Choose which stems are shown, the zoom, and how finely notes are snapped. Notes a tuning cannot reach are counted, and StemDeck suggests a tuning that reaches them. It makes no sound of its own, and works offline.
+- **The chords of a song** (experimental, [Labs](docs/chords.md)). The **Chords** strip shows them along the timeline and lights the one that is sounding. They are detected on your computer when you ask, written for the key you are hearing, and yours to correct: the result is a draft, and it is weakest on jazz.
 
 ### <img src="imgs/readme/export.svg" width="22" align="top" alt=""> Keep and share
 
@@ -258,6 +259,7 @@ StemDeck is free and **does not accept any money, sponsorship, or funding**  fro
 | **[Build from source](docs/build-from-source.md)** | The macOS app, a web server on any platform, Docker and Unraid |
 | **[Configuration](docs/configuration.md)** | Environment variables, and serving other devices over https |
 | **[HTTP API](docs/api.md)** | The endpoints the web app uses |
+| **[Chords](docs/chords.md)** | The Chords strip (Labs): how to use it, how good it is, how chords are stored |
 | **[Troubleshooting](docs/troubleshooting.md)** | Common problems, and what lives where on disk |
 | **[Model licenses](docs/models.md)** | Where each machine-learning model's license comes from |
 
