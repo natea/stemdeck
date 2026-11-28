@@ -21,6 +21,11 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | DELETE | `/api/jobs/{id}/midi/{stem}` | Remove the stem's MIDI file and its record: `200 {deleted: stem}` |
 | GET | `/api/jobs/{id}/stems/{stem}.mid` | The stem's MIDI file (`audio/midi`), named `<song>_<stem>.mid` like a stem download |
 | GET | `/api/jobs/{id}/midi/{stem}/notes` | The notes of the stem's MIDI file for the piano roll and playback: `200 {notes: [[start_sec, end_sec, pitch, velocity], ...], tempo_source, bpm, stem_rms}`; `stem_rms` is the RMS of the stem's own file (channel 0), which the MIDI sound is matched to on either audio engine, `null` when the stem cannot be read (kept per file in the song's `stem_rms`; a song without it is measured on the first request); `404 no_midi` when there is none or it cannot be read |
+| GET | `/api/jobs/{id}/notation.alphatex` | The song's MIDI as a score in [alphaTex](https://alphatab.net/docs/alphatex/introduction), which the Notation view draws with alphaTab. Query: `stems`, `parts`, `format`, `unplaced`. See [The Notation view](#the-notation-view) |
+| GET | `/api/jobs/{id}/notation/tab` | The song's tablature choices for guitar and bass: tuning, capo, and staff, tab or both |
+| PATCH | `/api/jobs/{id}/notation/tab` | Change them: JSON `{guitar?: {preset?, tuning?, capo?, display?}, bass?: {...}}` |
+| POST | `/api/jobs/{id}/notation.gp` | Hold a Guitar Pro file the Notation view made, for download: the body is the file's bytes |
+| GET | `/api/jobs/{id}/notation.gp` | The Guitar Pro file last held for this song, named `<song>.gp` |
 | PATCH | `/api/jobs/{id}/sections` | Save waveform section markers for a job |
 | PATCH | `/api/jobs/{id}/timeline-tags` | Save the timeline markers for a job: JSON `{timeline_tags: [{id, name, time}]}`, the whole list, stored in time order (#1075) |
 | POST | `/api/jobs/{id}/lyrics/import` | Keep the lyrics from a `.lrc` or `.txt` the user picked, decoded by the page: JSON `{text}`, at most 100,000 characters → `lyrics.json`, source `file`, answered as `GET .../lyrics` then serves it, plus `dropped_lines` (a count) when untimed lines with words were dropped. Timed when the text has `[mm:ss.xx]` stamps (tags, `[offset:]`, multi-stamp lines and `<mm:ss.xx>` word stamps kept, other lines dropped), plain otherwise (LRC ID tags dropped; plain lyrics cannot be aligned or synced line by line). Replaces the old lyrics with their Align offset, own timing and vocal timing, and LRCLIB's other versions; the page asks first when any of those three is set. The page reads a file as UTF-8 (or UTF-16 with a byte order mark), else GB18030, so a Windows-1252, Shift-JIS or Big5 file can come out as garbled letters: save it as UTF-8 first. 409 while the job is not finished, 422 for no words, too long text or text UTF-8 cannot hold. An Align offset (`.../lyrics/offset`, Auto-detect) answers 409 when an import replaced the lyrics it was set for (#1083) |
@@ -332,6 +337,98 @@ A song being deleted, moved with the stems folder or reset while a MIDI run
 works on it is refused with `409 job_busy`, as for every other run on a
 finished song. Deleting a song, emptying the Trash and the factory reset
 remove its `midi/` folder and `midi.json` with the rest of it.
+
+## The Notation view
+
+A song's MIDI read as sheet music, with tablature for guitar and bass. No
+notes are made by these routes: the notes are the ones in the stems' `.mid`
+files ([MIDI from a stem](#midi-from-a-stem)), read back from the files. The
+score is worked out on every request from those files, the song's beat grid
+and its tab choices as they are then, so nothing of it is stored and nothing
+goes stale: a corrected grid, a stem transcribed again or a new tuning is what
+the next request returns. Every refusal is `{"detail", "code"}`.
+
+`GET /api/jobs/{id}/notation.alphatex` answers with the score as alphaTex
+text (`text/plain`), never cached. Each stem that has a `.mid` with notes in
+it is a track, named after the stem, top to bottom `vocals`, `guitar`,
+`piano`, `other`, `bass`, `drums`. Every note is put on the beat grid: each
+interval between two of the song's beats is divided into `parts` equal parts
+(1, 2, 3, 4, 6 or 8; 4 by default) and a note's start and end go to the
+nearest of them, so a song whose tempo drifts is followed bar by bar. One
+beat is one quarter note. Bars and time signatures are the grid's, with a
+pickup bar when the first downbeat is not the first beat; the tempo marking
+is the grid's, and the key signature the song's detected key. `vocals` and
+`bass` are written as one line (a note is cut where the next one starts);
+the other stems as one voice of chords, so a note held under a moving line
+is shortened on the page while the `.mid` keeps its length. `drums` are
+percussion notation, by General MIDI key. One `\sync` point per bar, and one
+at the end, pins each bar to its time in the song in milliseconds: that is
+what lets a cursor follow the audio.
+
+Query:
+
+- `stems`: comma-separated stem names, in the order the tracks are wanted.
+  Without it, every stem with a file.
+- `parts`: the resolution, as above.
+- `format`: `text` (the default) or `json`. `json` is `{job_id, parts,
+  parts_choices, stems, available, polyphonic, bars, grid, tab, file_names,
+  alphatex}`: `stems` the tracks drawn, `available` every stem with notes,
+  `polyphonic` the stems whose held notes may be shortened, `grid` the beat
+  grid's `confidence`, `detector`, `bpm` and whether it was `edited`,
+  `file_names.guitar_pro` the name a Guitar Pro file of this score is given,
+  and `tab` as below.
+- `unplaced`: `staff` (the default) or `omit`, as below.
+
+Refusals: `404 job_not_found`; `400 bad_parts`; `400 stem_not_supported` for
+a name that is not one of the six; `404 no_midi` for a stem asked for that
+has no `.mid`; `404 no_notes` when the song has no `.mid`, or none with a note
+in it among those asked for; `409 no_beat_grid` when the song has no beat
+grid to put the notes into bars.
+
+**Tablature.** `guitar` and `bass` are drawn as staff notation, tablature or
+both, from the song's tab choices. `GET /api/jobs/{id}/notation/tab` answers
+`{job_id, stems: {guitar: {preset, tuning, capo, display}, bass: {...}},
+presets, displays, max_capo, custom}`. `tuning` is the open-string MIDI
+pitches, lowest string first; `preset` names it (`custom` when it is none of
+the presets); `capo` is a fret, `0` for none; `display` is `score`, `tab` or
+`both`. A song never given any has `standard`, `0` and `both`. `presets` lists
+the tunings on offer per stem (guitar: `standard`, `drop_d`,
+`half_step_down`, `d_standard`, `open_g`, `dadgad`, `seven_string`; bass:
+`standard`, `drop_d`, `five_string`, `half_step_down`), and `custom` the
+limits of a typed one.
+
+`PATCH /api/jobs/{id}/notation/tab` takes `{guitar?: {preset?, tuning?,
+capo?, display?}, bass?: {...}}`: `preset` is one of the tunings on offer, or
+`tuning` is 4 to 8 whole MIDI pitches from 12 to 96 (it becomes the preset it
+equals, else `custom`); `capo` is `0` to `12`. Only what is sent changes, and
+it answers like the GET. Nothing is saved when any part is refused: `400
+bad_tab` with the reason in `detail` (a preset not on offer, `custom` without
+strings, a preset and a tuning that disagree, a capo out of range), or `422`
+for a body of the wrong shape. The choices are kept in `notation.json` in the
+song's folder, beside `midi.json`.
+
+Each note of a fretted stem is given a string and fret for the tuning and
+capo: the lowest position the hand can hold, moving as little as it can from
+the notes before. In the `json` answer `tab.<stem>` is the stem's choices
+plus `notes`, `unplaced` (how many found no place), `reasons`
+(`out_of_range`: no string reaches the pitch; `too_many_notes`: more at once
+than can be held) and `suggestion`, a preset that reaches more of them, or
+null. A stem shown as `both` is one staff with frets, unless some notes are
+unplaced: then the staff with every note and the tab are two staves, so
+nothing is hidden. `unplaced=omit` leaves those notes out and keeps every
+stem to one staff, the form a tab editor reads.
+
+**Guitar Pro.** The Notation view makes a Guitar Pro 7 file itself, with
+alphaTab, from the `unplaced=omit` score. A file made in a page can be saved
+by a browser but not by the desktop app, whose shell saves only what it
+fetches from this server, so the view sends the bytes to
+`POST /api/jobs/{id}/notation.gp` (`Content-Type: application/octet-stream`)
+and downloads them from the GET. The POST answers `{job_id, url, file_name,
+bytes}`. One file is held per song, replaced by the next, outside the song's
+folder, and dropped after 10 minutes. Refusals: `404 job_not_found`; `413`
+over 4 MB; `400 not_guitar_pro` for anything that is not a Guitar Pro 7 file
+(a zip holding `Content/score.gpif`); on the GET, `404 no_file` when none is
+waiting.
 
 ## Built-in models
 

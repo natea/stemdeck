@@ -1591,6 +1591,65 @@ MIDI_VELOCITY_MAX = 110
 MIDI_TEMPO_MIN_CONFIDENCE = SECTION_REFINEMENT_GRID_MIN_CONFIDENCE
 MIDI_DEFAULT_BPM = 120.0
 
+# The Notation view (app/api/notation.py): a song's MIDI notes as sheet music
+# and tablature. Nothing of it is stored but the tab choices: the score is
+# worked out from the .mid files and the beat grid on every request.
+#
+# The quantiser (app/pipeline/quantize.py): the parts each beat may be
+# divided into when notes are put on the grid.
+QUANTIZE_PARTS: tuple[int, ...] = (1, 2, 3, 4, 6, 8)
+QUANTIZE_PARTS_DEFAULT = 4
+# Bars are counted in fours when the grid has no bar marks (the librosa
+# fallback finds beats but no downbeats).
+QUANTIZE_DEFAULT_BEATS_PER_BAR = 4
+# Top to bottom as a score is read: the voice, then the band, bass and drums
+# last. Every one of MIDI_STEMS has a place.
+NOTATION_ORDER: tuple[str, ...] = ("vocals", "guitar", "piano", "other", "bass", "drums")
+# Stems written as one line: a note is cut where the next one starts, so the
+# part reads as a melody whatever overlaps the engine heard.
+NOTATION_ONE_VOICE: tuple[str, ...] = ("vocals", "bass")
+
+# Tablature. The stems that can be shown as tab, and the tunings offered for
+# each: open-string MIDI pitches, lowest string first. The first preset of
+# each stem is its default.
+TAB_STEMS: tuple[str, ...] = ("guitar", "bass")
+TAB_TUNINGS: dict[str, dict[str, tuple[int, ...]]] = {
+    "guitar": {
+        "standard": (40, 45, 50, 55, 59, 64),  # E A D G B E
+        "drop_d": (38, 45, 50, 55, 59, 64),
+        "half_step_down": (39, 44, 49, 54, 58, 63),
+        "d_standard": (38, 43, 48, 53, 57, 62),
+        "open_g": (38, 43, 50, 55, 59, 62),
+        "dadgad": (38, 45, 50, 55, 57, 62),
+        "seven_string": (35, 40, 45, 50, 55, 59, 64),
+    },
+    "bass": {
+        "standard": (28, 33, 38, 43),  # E A D G
+        "drop_d": (26, 33, 38, 43),
+        "five_string": (23, 28, 33, 38, 43),
+        "half_step_down": (27, 32, 37, 42),
+    },
+}
+TAB_DEFAULT_PRESET = "standard"
+# A tuning the user types in: this many strings, each an open pitch in range.
+TAB_CUSTOM_STRINGS_MIN = 4
+TAB_CUSTOM_STRINGS_MAX = 8
+TAB_CUSTOM_PITCH_MIN = 12
+TAB_CUSTOM_PITCH_MAX = 96
+TAB_MAX_CAPO = 12
+# How a fretted stem is drawn: staff notation, tablature, or both together.
+TAB_DISPLAYS: tuple[str, ...] = ("score", "tab", "both")
+TAB_DEFAULT_DISPLAY = "both"
+# Fingering (app/pipeline/fingering.py). The highest fret a note may be placed
+# on, counted from the capo; the frets a hand covers at once (open strings do
+# not count); and how many candidate hand shapes are kept per chord.
+TAB_MAX_FRET = 20
+TAB_SPAN_FRETS = 4
+TAB_BEAM = 24
+# A tuning is suggested when more than this share of a stem's notes are out of
+# the current tuning's range.
+TAB_SUGGEST_SHARE = 0.05
+
 # Beat-grid analysis parameters. 22050 Hz is plenty for onset detection (the
 # percussive energy that matters lives well under 11 kHz) and keeps the decode
 # cheap; hop 512 gives ~23 ms grid resolution, the librosa default pairing.

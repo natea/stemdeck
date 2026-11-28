@@ -374,6 +374,11 @@
       "specs": ["mobile-transpose", "mobile-vocal-mode", "network-transpose-warning", "library-order", "online-sources"]
     },
     {
+      "why": "The Notation view: the drawer under the lanes that draws the lanes' MIDI as sheet music and tab with the vendored alphaTab, its footer chip, the score, tab choices and held Guitar Pro file its routes serve (quantiser, fingering, alphaTex writer), and the two events it redraws on (laneMidiRows.js stemdeck:midi-changed, beatgrid.js stemdeck:beats-saved)",
+      "paths": ["static/js/notation/**", "static/css/notation.css", "static/vendor/alphatab/**", "static/js/laneMidiRows.js", "static/js/beatgrid.js", "app/api/notation.py", "app/core/tab_files.py", "app/pipeline/quantize.py", "app/pipeline/note_values.py", "app/pipeline/fingering.py", "app/pipeline/notes_alphatex.py", "app/pipeline/midi_file.py"],
+      "specs": ["notation", "footer-fit", "help-mode", "lane-midi", "click-track"]
+    },
+    {
       "why": "The MIDI chip on every lane and its row (Advanced mode): the chip under the Model chip in the lane header's Model column, the row laid out after the EQ, effects and model rows, and its pure rules (when the chip shows, what each state offers and says, the refusals, the .mid name and URL)",
       "paths": ["static/js/laneMidiRows.js", "static/js/laneMidiView.js", "static/js/eq/eqRows.js", "static/css/eq.css", "static/css/daw.css"],
       "specs": ["lane-midi", "lane-model", "eq-panels", "lane-alignment", "help-mode", "track-header"]

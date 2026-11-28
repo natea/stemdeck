@@ -214,6 +214,10 @@ function takeJob(state) {
   if (anyRunning(_job)) startPoll(_jobId);
   setPlayContext({ jobId: _jobId, job: _job, onChange: paintAll });
   afterChange();
+  // Whatever else is drawn from the song's MIDI (the Notation view,
+  // notation/notation.js) hears of every state read here: a run that ended,
+  // a file removed.
+  document.dispatchEvent(new CustomEvent("stemdeck:midi-changed", { detail: { id: _jobId, midi: _job.midi } }));
 }
 
 function loadSettings() {

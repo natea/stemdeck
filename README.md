@@ -158,6 +158,7 @@ In Performance mode:
 - **Synced lyrics** from LRCLIB, with timing you can fix by tapping along, or imported from a `.lrc` file you pick. With an NVIDIA GPU, or an AMD one on Linux, StemDeck can also write them down from the vocals when none are found.
 - **Song and artist details** from MusicBrainz, Wikipedia and, optionally, Discogs.
 - **MIDI from any stem,** the drums included, written down on your computer with an engine per stem: YourMT3+, which hears each instrument and keeps only the stem's own (downloaded the first time, 562 MB, and much faster with an NVIDIA graphics card), Spotify's open Basic Pitch, or for the piano ByteDance's piano transcription model, to open in your music software (not on Intel Macs).
+- **Sheet music and tab that follow the song.** Once a stem has MIDI, the **Notation** view shows it as sheet music under the lanes, with a cursor on the bar you are hearing, at any speed and inside a loop. Click a bar to go there. Guitar and bass can be shown as **staff, tab, or both**, in standard tuning, drop D, half step down and others, or strings you type in, with a **capo**. Choose which stems are shown, the zoom, and how finely notes are snapped to the beat. Notes a tuning cannot reach are counted, and StemDeck suggests a tuning that reaches them. Save what you see as a **Guitar Pro** file for a tab editor. It makes no sound of its own, and works offline.
 
 ### <img src="imgs/readme/export.svg" width="22" align="top" alt=""> Keep and share
 
