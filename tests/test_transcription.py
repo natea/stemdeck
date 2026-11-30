@@ -670,7 +670,13 @@ def parent(monkeypatch, tmp_path):
 def test_the_parent_returns_each_stems_outcome(parent):
     outcomes = parent(_OK_WORKER)
     assert outcomes == {
-        name: {"status": "done", "notes": 3, "code": None, "transcriber": "crepe"}
+        name: {
+            "status": "done",
+            "notes": 3,
+            "code": None,
+            "transcriber": "crepe",
+            "ran_on": "local",
+        }
         for name in ("bass", "piano")
     }
 
@@ -846,6 +852,7 @@ def test_malformed_stem_lines_are_ignored_and_unknown_codes_never_leave(parent):
         "notes": 0,
         "code": "worker_failed",
         "transcriber": None,
+        "ran_on": "local",
     }
     assert outcomes["piano"]["code"] == "worker_failed"
 

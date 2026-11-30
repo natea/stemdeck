@@ -28,6 +28,7 @@ import { wireVideoEncoderSetting } from "./videoEncoderSettings.js";
 import { wireDonateDialog } from "./donate.js";
 import { isDevVersion, isNewerRelease } from "./releaseVersion.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
+import { plainHttpRisk } from "./transcribeCore.js";
 import { t as i18nT, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations } from "./i18n.js";
 
 // Escape user-supplied strings before inserting into innerHTML.
@@ -4700,6 +4701,161 @@ function wireDiscogsSetting(overlay) {
   });
 }
 
+// A transcription server the user runs on another machine (Settings > General;
+// docs/transcription-server.md). An address, an access token, a switch and a
+// Test button.
+//
+// The address is shown as saved; the token never is: the server says only
+// whether there is one and a masked form, so the token field starts empty and
+// an empty field on Save keeps the saved token. Saved on the button, as the
+// other keys are, so a half-typed address is never sent. Test asks the server
+// what it is with what is typed now, falling back to what is saved, and
+// saves nothing.
+//
+// The sentence about where audio goes is in the row itself, always, and the
+// plain-http warning follows the address as it is typed.
+async function wireRemoteTranscription(overlay) {
+  const urlInput = overlay.querySelector(".set-remote-url");
+  const tokenInput = overlay.querySelector(".set-remote-token");
+  const enabledBox = overlay.querySelector(".set-remote-enabled");
+  const testBtn = overlay.querySelector(".set-remote-test");
+  const saveBtn = overlay.querySelector(".set-remote-save");
+  const clearBtn = overlay.querySelector(".set-remote-clear");
+  const warn = overlay.querySelector(".remote-server-warn");
+  const msg = overlay.querySelector(".remote-server-msg");
+  if (!urlInput || !tokenInput || !enabledBox || !testBtn || !saveBtn || !clearBtn || !warn || !msg) return;
+
+  let saved = { url: "", tokenSet: false };
+  // Whether a field was typed in before the first answer about what is
+  // saved arrived. That answer must not replace what is being typed.
+  let touched = false;
+  const say = (text, isError = false) => {
+    msg.textContent = text;
+    msg.classList.toggle("error", isError);
+  };
+  const syncWarn = () => warn.classList.toggle("hidden", !plainHttpRisk(urlInput.value));
+  const syncButtons = () => {
+    const typed = urlInput.value.trim();
+    testBtn.disabled = !typed && !saved.url;
+    saveBtn.disabled = !typed;
+    clearBtn.disabled = !saved.url && !saved.tokenSet;
+    // Nothing to switch on without an address.
+    enabledBox.disabled = !saved.url;
+  };
+  // What is saved, in words: the line under the fields when nothing else is
+  // being said.
+  const savedText = (d) => {
+    if (!d?.transcribe_remote_url) return i18nT("settings.remote.none");
+    return d.transcribe_remote_token_set
+      ? i18nT("settings.remote.saved", { mask: d.transcribe_remote_token_masked || "" })
+      : i18nT("settings.remote.savedNoToken");
+  };
+  const show = (d, { keepFields = false } = {}) => {
+    saved = { url: d?.transcribe_remote_url || "", tokenSet: d?.transcribe_remote_token_set === true };
+    if (!keepFields) {
+      urlInput.value = saved.url;
+      tokenInput.value = "";
+    }
+    enabledBox.checked = d?.transcribe_remote_enabled === true;
+    say(savedText(d));
+    syncWarn();
+    syncButtons();
+  };
+
+  const post = async (patch) => {
+    for (const b of [testBtn, saveBtn, clearBtn]) b.disabled = true;
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (r.ok) {
+        show(await r.json());
+        // The Transcribe dialog and its menu row read where a run would go.
+        document.dispatchEvent(new CustomEvent("stemdeck:transcription-server-changed"));
+        return true;
+      }
+      // The server's detail is English, and never repeats what was typed.
+      // Which field it refused is all that is read from it.
+      const detail = String((await r.json().catch(() => null))?.detail || "");
+      say(i18nT(detail.includes("token") ? "settings.remote.invalidToken" : "settings.remote.invalidAddress"), true);
+    } catch (err) {
+      console.warn("saving the transcription server failed:", err);
+      say(i18nT("settings.remote.failed"), true);
+    }
+    syncButtons();
+    return false;
+  };
+
+  const save = () => {
+    const patch = { transcribe_remote_url: urlInput.value.trim() };
+    // An empty token field means "keep the saved one", not "remove it".
+    const token = tokenInput.value.trim();
+    if (token) patch.transcribe_remote_token = token;
+    return post(patch);
+  };
+
+  const test = async () => {
+    for (const b of [testBtn, saveBtn, clearBtn]) b.disabled = true;
+    say(i18nT("settings.remote.testing"));
+    const body = {};
+    if (urlInput.value.trim()) body.url = urlInput.value.trim();
+    if (tokenInput.value.trim()) body.token = tokenInput.value.trim();
+    try {
+      const r = await fetch("/api/settings/transcription-server/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const detail = String(d?.detail || "");
+        say(i18nT(detail.includes("token") ? "settings.remote.invalidToken" : "settings.remote.invalidAddress"), true);
+      } else if (d?.ok) {
+        // textContent, so whatever a server calls itself is shown as text.
+        const found = i18nT("settings.remote.testOk", {
+          version: d.version || "?",
+          device: d.device || "?",
+          transcribers: (d.transcribers || []).join(", ") || "?",
+        });
+        say(d.busy ? `${found} ${i18nT("settings.remote.testBusy")}` : found);
+      } else {
+        const key = `transcribe.reason.${d?.reason}`;
+        const text = i18nT(key);
+        say(text === key ? (d?.message || i18nT("settings.remote.failed")) : text, true);
+      }
+    } catch (err) {
+      console.warn("testing the transcription server failed:", err);
+      say(i18nT("settings.remote.failed"), true);
+    }
+    syncButtons();
+  };
+
+  urlInput.addEventListener("input", () => { touched = true; syncWarn(); syncButtons(); });
+  tokenInput.addEventListener("input", () => { touched = true; });
+  for (const input of [urlInput, tokenInput]) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && urlInput.value.trim()) save();
+    });
+  }
+  saveBtn.addEventListener("click", save);
+  testBtn.addEventListener("click", test);
+  clearBtn.addEventListener("click", () => post({ transcribe_remote_url: "", transcribe_remote_token: "" }));
+  enabledBox.addEventListener("change", async () => {
+    const wanted = enabledBox.checked;
+    if (!(await post({ transcribe_remote_enabled: wanted }))) enabledBox.checked = !wanted;
+  });
+
+  syncButtons();
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    if (r.ok) show(await r.json(), { keepFields: touched });
+  } catch (err) {
+    console.warn("reading the transcription server setting failed:", err);
+  }
+}
+
 // General settings: max track length (minutes), playlist import limit, and
 // MP4 video quality. Read live
 // and POSTed on change to /api/settings (same runtime store as the toggle).
@@ -5665,6 +5821,35 @@ function openLibraryEditor() {
           </div>
         </div>
         <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.transcription">Transcription</h4>
+          <div class="settings-section">
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.remote.title">Transcription server</div>
+                <div class="settings-row-desc" data-i18n="settings.remote.desc">Have a faster computer that you run turn stems into notes, instead of this one. Optional.</div>
+                <div class="settings-row-desc remote-server-privacy" data-i18n="settings.remote.privacy">With this on, the audio of the stems you transcribe is sent to this address, and nowhere else. Nothing else about the song is sent.</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" class="set-remote-enabled" aria-label="Send stems to the transcription server" data-i18n-aria-label="settings.remote.enable" />
+                <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+              </label>
+            </div>
+            <div class="settings-row settings-row-stack remote-server">
+              <div class="remote-server-fields">
+                <input type="text" class="settings-text-input set-remote-url" spellcheck="false" autocomplete="off" maxlength="2048" placeholder="http://host:8766" aria-label="Server address" data-i18n-aria-label="settings.remote.address" />
+                <input type="password" class="settings-text-input set-remote-token" spellcheck="false" autocomplete="off" maxlength="128" placeholder="Access token" data-i18n-placeholder="settings.remote.token" aria-label="Access token" data-i18n-aria-label="settings.remote.token" />
+              </div>
+              <div class="remote-server-buttons">
+                <button class="settings-btn set-remote-test" type="button" data-i18n="settings.remote.test">Test</button>
+                <button class="settings-btn set-remote-save" type="button" data-i18n="settings.remote.save">Save</button>
+                <button class="settings-btn set-remote-clear" type="button" data-i18n="settings.remote.clear">Clear</button>
+              </div>
+              <div class="remote-server-warn hidden" role="note" data-i18n="settings.remote.insecure">This address is plain http to a computer outside your own network, so the access token and the audio would cross the network unencrypted. Use https, or an address on your own network or tailnet.</div>
+              <div class="remote-server-msg" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-group">
           <h4 class="settings-group-title" data-i18n="settings.group.imports">Imports</h4>
           <div class="settings-section">
             <div class="settings-row">
@@ -6101,6 +6286,7 @@ function openLibraryEditor() {
   wireVideoEncoderSetting(overlay, showError);
   wireAcoustidSetting(overlay);
   wireDiscogsSetting(overlay);
+  wireRemoteTranscription(overlay);
   // A Storage card whose two rows both went (a server or a browser has
   // neither) would be a heading over an empty box.
   Promise.allSettled([wireStemsLocation(overlay), wireExportsLocation(overlay)]).then(() => {

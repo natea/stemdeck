@@ -140,6 +140,11 @@
       "specs": ["library-drag-rebuild"]
     },
     {
+      "why": "A transcription server (openspec change add-remote-transcription): the Settings section that sets one up, and the Transcribe dialog saying where stems go, marking each stem and offering to run here after a failed link",
+      "paths": ["static/js/transcribe.js", "static/js/transcribeCore.js", "app/api/transcription.py", "app/pipeline/notes.py", "app/pipeline/notes_remote.py", "app/core/transcription_outcome.py"],
+      "specs": ["transcribe", "transcribe-remote"]
+    },
+    {
       "why": "Settings: navigation, every settings pane, and the config endpoint behind them",
       "paths": ["static/js/settingsNav.js", "static/css/settings.css", "app/api/config.py"],
       "specs": ["settings-nav", "settings-scroll", "settings-storage", "acoustid-setting", "discogs-setting", "retention-setting", "idle-unload-setting", "transcribe-setting", "network-transpose-warning", "video-take", "recording", "update-check", "lyrics-toggle", "song-structure-toggle"]

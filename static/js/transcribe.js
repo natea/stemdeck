@@ -12,7 +12,7 @@ import { currentJobId } from "./state.js";
 import {
   LOW_CONFIDENCE, REASONS, ROUTES,
   transcribableStems, defaultChoice, downloadQuery, hasNotes, gridWarning,
-  stemPhase, overallValue,
+  stemPhase, overallValue, runPlace, offerLocal, showsRanOn, ranOn, runSummary, clockText,
 } from "./transcribeCore.js";
 
 const POLL_MS = 1500;
@@ -29,6 +29,16 @@ let chosen = null;
 // Stems whose result arrived during the run being watched.
 let runResults = new Set();
 let ticker = null;
+// Where the run being watched was sent, when this dialog started it with a
+// choice of its own ("local" after a failed remote run). null follows the
+// setting, which is what /api/config reports.
+let runWhere = null;
+// The last run this dialog saw end, for the line that says it is over:
+// { jobId, total, done, ms }, counted when it ended, so the line stays a
+// statement about that run. `ms` is how long it took when the dialog started
+// it, and null for a run it picked up half-way, which has no start to count
+// from.
+let lastRun = null;
 
 // The server says which stems of the run have their result.
 function noteRunResults(state) {
@@ -45,14 +55,17 @@ function stopTicker() {
   ticker = null;
 }
 
-async function loadConfig() {
-  if (config) return config;
+// `fresh` asks again: where a run goes is a setting, and it can change while
+// the page is open (Settings > General > Transcription server).
+async function loadConfig(fresh = false) {
+  if (config && !fresh) return config;
   try {
-    const res = await fetch("/api/config");
-    config = res.ok ? await res.json() : {};
+    const res = await fetch("/api/config", fresh ? { cache: "no-store" } : undefined);
+    if (res.ok) config = await res.json();
+    else if (!config) config = {};
   } catch (e) {
     console.warn("[transcribe] could not read /api/config:", e);
-    config = {};
+    if (!config) config = {};
   }
   return config;
 }
@@ -90,8 +103,7 @@ let phaseSeen = { key: null, at: 0 };
 
 function elapsedText(key) {
   if (phaseSeen.key !== key) phaseSeen = { key, at: Date.now() };
-  const secs = Math.max(0, Math.floor((Date.now() - phaseSeen.at) / 1000));
-  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  return clockText(Date.now() - phaseSeen.at);
 }
 
 // What a stem's row says while a run is in progress, or null when the run
@@ -117,10 +129,24 @@ function statusText(entry) {
   return reasonText(entry.code);
 }
 
+// The line under the hint: where the stems chosen now would be transcribed.
+// With a server set up it names the address they are sent to, before
+// anything is sent.
+function renderWhere() {
+  const place = runPlace(config, running ? runWhere : null);
+  els.where.hidden = !place;
+  if (!place) return;
+  els.where.dataset.place = place.place;
+  els.where.textContent = place.place === "remote"
+    ? t("transcribe.where.remote", { host: place.host })
+    : t("transcribe.where.local");
+}
+
 function renderStems() {
   const names = transcribableStems(jobState, config?.transcription_routes);
   if (!chosen) chosen = defaultChoice(names, jobState?.stem_presence);
   const stemsState = jobState?.transcription_stems || {};
+  const tagPlace = showsRanOn(stemsState, config);
   els.stems.replaceChildren();
   for (const name of names) {
     const row = document.createElement("label");
@@ -154,6 +180,16 @@ function renderStems() {
     status.dataset.status = live ? stemPhase(name, entry, progress) : (entry?.status || "none");
     status.textContent = live ?? statusText(entry);
     row.append(box, label, route, status);
+    // Where this stem's notes were made: here, or on the server.
+    const madeOn = !live && tagPlace ? ranOn(entry) : null;
+    if (madeOn) {
+      const place = document.createElement("span");
+      place.className = "transcribe-stem-place";
+      place.dataset.ranOn = madeOn;
+      place.textContent = t(`transcribe.ranOn.${madeOn}`);
+      row.classList.add("has-place");
+      row.append(place);
+    }
     els.stems.append(row);
   }
 }
@@ -171,6 +207,7 @@ function renderProgress() {
 
 function renderActions() {
   renderProgress();
+  renderWhere();
   const stemsState = jobState?.transcription_stems || {};
   els.start.disabled = running || !chosen || chosen.size === 0;
   els.start.textContent = running ? t("transcribe.running") : t("transcribe.start");
@@ -181,6 +218,19 @@ function renderActions() {
   const failed = !running && jobState?.transcription === "error";
   els.error.hidden = !failed;
   if (failed) els.error.textContent = reasonText(jobState.transcription_reason, jobState.transcription_message);
+  // A run that ended without a failure of its own says so in words. Without
+  // this the only sign is the button going back to "Transcribe".
+  const over = !running && !failed && lastRun?.jobId === jobId && lastRun.total > 0;
+  els.finished.hidden = !over;
+  if (over) {
+    const { done, total } = lastRun;
+    els.finished.textContent = lastRun.ms == null
+      ? t("transcribe.finishedNoTime", { done, total })
+      : t("transcribe.finished", { done, total, time: clockText(lastRun.ms) });
+  }
+  // Offered, never done by itself: the server could not be used, and this
+  // computer can do the work. Where it cannot, there is nothing to offer.
+  els.runLocal.hidden = !offerLocal(jobState, config, running);
 
   const ready = hasNotes(stemsState);
   els.downloads.hidden = !ready;
@@ -264,12 +314,17 @@ function startPolling() {
   }, POLL_MS);
 }
 
-async function start() {
+// `where` is "local" for "Run on this computer instead"; null follows the
+// setting.
+async function start(where = null) {
   if (running || !chosen?.size) return;
   const forJob = jobId;
+  runWhere = where === "local" ? "local" : null;
   const names = transcribableStems(jobState, config?.transcription_routes).filter((n) => chosen.has(n));
   running = true;
   runResults = new Set();
+  lastRun = null;
+  const startedAt = Date.now();
   jobState = {
     ...jobState,
     transcription: "running",
@@ -284,7 +339,7 @@ async function start() {
     const res = await fetch(`/api/jobs/${forJob}/transcription`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stems: names }),
+      body: JSON.stringify(runWhere ? { stems: names, where: runWhere } : { stems: names }),
     });
     body = await res.json().catch(() => null);
     if (!res.ok && !(body && "transcription" in body)) {
@@ -306,6 +361,7 @@ async function start() {
   if (jobId !== forJob) return;
   running = false;
   jobState = body;
+  lastRun = { jobId: forJob, ms: Date.now() - startedAt, ...runSummary(names, body?.transcription_stems) };
   await fetchGridInfo();
   if (jobId === forJob) render();
 }
@@ -331,11 +387,14 @@ function hide() {
 
 export async function openTranscribeDialog(forJobId = currentJobId) {
   if (!els || !forJobId) return;
-  await loadConfig();
+  // Asked each time it opens: the dialog says where the stems will go, and
+  // that must be what the server would do now.
+  await loadConfig(true);
   if (!transcriptionAvailable()) return;
   if (jobId !== forJobId) {
     chosen = null;
     running = false;
+    lastRun = null;
   }
   jobId = forJobId;
   try {
@@ -356,12 +415,19 @@ export async function openTranscribeDialog(forJobId = currentJobId) {
     // watch it until the song stops saying it is running.
     stopPolling();
     const watched = jobId;
+    // The song stops listing the run's stems once the run is over.
+    let watchedNames = jobState.transcription_progress?.stems || [];
     pollTimer = setInterval(async () => {
       try {
         const state = await fetchJob();
         if (jobId !== watched) return stopPolling();
         jobState = state;
         noteRunResults(state);
+        if (state.transcription === "running") {
+          watchedNames = state.transcription_progress?.stems || watchedNames;
+        } else if (running) {
+          lastRun = { jobId: watched, ms: null, ...runSummary(watchedNames, state.transcription_stems) };
+        }
         if (state.transcription !== "running") {
           running = false;
           stopPolling();
@@ -387,9 +453,12 @@ export async function initTranscribe() {
     dialog,
     close: document.getElementById("transcribeClose"),
     stems: document.getElementById("transcribeStems"),
+    where: document.getElementById("transcribeWhere"),
+    runLocal: document.getElementById("transcribeRunLocal"),
     start: document.getElementById("transcribeStart"),
     cancel: document.getElementById("transcribeCancel"),
     error: document.getElementById("transcribeError"),
+    finished: document.getElementById("transcribeFinished"),
     downloads: document.getElementById("transcribeDownloads"),
     parts: document.getElementById("transcribeParts"),
     warning: document.getElementById("transcribeWarning"),
@@ -418,7 +487,8 @@ export async function initTranscribe() {
   els.close.addEventListener("click", hide);
   dialog.addEventListener("click", (e) => { if (e.target === dialog) hide(); });
   dialog.addEventListener("keydown", (e) => { if (e.code === "Escape") hide(); });
-  els.start.addEventListener("click", start);
+  els.start.addEventListener("click", () => start());
+  els.runLocal.addEventListener("click", () => start("local"));
   els.cancel.addEventListener("click", cancel);
   els.parts.addEventListener("change", renderActions);
   for (const link of [els.midiQuantised, els.musicxml]) {
@@ -428,6 +498,14 @@ export async function initTranscribe() {
   }
   await loadConfig();
   item.hidden = !transcriptionAvailable();
+  // A server set up or switched off in Settings changes whether there is
+  // anything to offer (a Mac that cannot transcribe by itself) and where a
+  // run would go.
+  document.addEventListener("stemdeck:transcription-server-changed", async () => {
+    await loadConfig(true);
+    item.hidden = !transcriptionAvailable();
+    if (!els.dialog.classList.contains("hidden")) render();
+  });
   const def = String(config?.quantize_parts_default || 4);
   if ([...els.parts.options].some((o) => o.value === def)) els.parts.value = def;
   return item;

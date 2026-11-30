@@ -18,6 +18,7 @@ const ui = (page) => ({
   start: page.locator("#transcribeStart"),
   cancel: page.locator("#transcribeCancel"),
   error: page.locator("#transcribeError"),
+  finished: page.locator("#transcribeFinished"),
   downloads: page.locator("#transcribeDownloads"),
   warning: page.locator("#transcribeWarning"),
   parts: page.locator("#transcribeParts"),
@@ -95,11 +96,13 @@ test.describe("Transcribe to Notes", () => {
     await expect(d.stem("drums")).toContainText("Multi-instrument model");
     await expect(d.downloads).toBeHidden();
     await expect(d.cancel).toBeHidden();
+    await expect(d.finished).toBeHidden();
 
     await d.stem("other").locator("input").uncheck();
     await d.start.click();
 
     // Running: the button says so and cannot be pressed twice, Cancel appears.
+    await expect(d.finished).toBeHidden();
     await expect(d.start).toHaveText("Transcribing…");
     await expect(d.start).toBeDisabled();
     await expect(d.cancel).toBeVisible();
@@ -114,6 +117,11 @@ test.describe("Transcribe to Notes", () => {
     await expect(d.status("drums")).toHaveText("230 notes");
     await expect(d.status("other")).toHaveText("Silent, skipped");
     await expect(d.error).toBeHidden();
+    // It says in words that the run is over, how long it took and what came
+    // of the stems that were asked for.
+    await expect(d.finished).toBeVisible();
+    await expect(d.finished).toHaveText(/^Finished in \d+:\d\d\. Stems transcribed: 3 of 3\.$/);
+    await expect(d.finished).toHaveAttribute("role", "status");
 
     // The three downloads, for the ticked stems that have notes.
     await expect(d.downloads).toBeVisible();
@@ -132,6 +140,10 @@ test.describe("Transcribe to Notes", () => {
     // Escape closes it, and the song is as it was.
     await page.keyboard.press("Escape");
     await expect(d.dialog).toBeHidden();
+
+    // Opened again, it still says how the run it watched ended.
+    await openDialog(page);
+    await expect(d.finished).toHaveText(/^Finished in \d+:\d\d\. Stems transcribed: 3 of 3\.$/);
   });
 
   test("while it runs, each stem says where it is and the bar counts finished stems", async ({ page }) => {
@@ -209,6 +221,8 @@ test.describe("Transcribe to Notes", () => {
     await expect(d.status("vocals")).toHaveClass(/is-error/);
     await expect(d.status("bass")).toHaveText("17 notes");
     await expect(d.error).toBeHidden();
+    // The run is over, and the count does not hide the stem that failed.
+    await expect(d.finished).toHaveText(/^Finished in \d+:\d\d\. Stems transcribed: 1 of 4\.$/);
     await expect(d.midiPlayed).toHaveAttribute("href", `/api/jobs/${JOB_ID}/transcription.mid?stems=bass`);
   });
 
@@ -235,6 +249,8 @@ test.describe("Transcribe to Notes", () => {
 
     await expect(d.error).toBeVisible();
     await expect(d.error).toHaveText("The transcription was cancelled.");
+    // A run that failed as a whole is not called finished.
+    await expect(d.finished).toBeHidden();
     // What it finished is kept and can be downloaded.
     await expect(d.status("bass")).toHaveText("17 notes");
     await expect(d.downloads).toBeVisible();
@@ -244,6 +260,40 @@ test.describe("Transcribe to Notes", () => {
     await release(page, calls);
     await expect(d.error).toBeHidden();
     await expect(d.status("vocals")).toHaveText("9 notes");
+    await expect(d.finished).toBeVisible();
+  });
+
+  test("opened on a run that is already going, it says when that run is over", async ({ page }) => {
+    await stubTranscription(page, { run: () => finished({}) });
+    await openStudio(page);
+    // The song says a run started elsewhere is half-way, then that it ended.
+    let going = true;
+    await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          transcription: going ? "running" : "done",
+          transcription_stems: going ? { vocals: done(42) } : { vocals: done(42), bass: done(17) },
+          transcription_progress: going
+            ? { stems: ["vocals", "bass"], stem: "bass", phase: "transcribing", percent: null, done: 1, total: 2, finished: ["vocals"] }
+            : null,
+        },
+      });
+    });
+    const d = ui(page);
+    await openDialog(page);
+    await expect(d.start).toHaveText("Transcribing…");
+    await expect(d.finished).toBeHidden();
+
+    going = false;
+    // No time is claimed: this dialog did not see the run start.
+    await expect(d.finished).toHaveText("Finished. Stems transcribed: 2 of 2.");
+    await expect(d.start).toHaveText("Transcribe");
+    await expect(d.status("bass")).toHaveText("17 notes");
   });
 
   test("Cancel asks the server to stop the run", async ({ page }) => {

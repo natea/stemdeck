@@ -6274,6 +6274,23 @@ html:not(.mode-daw) #master-drawer {
 }
 .transcribe-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .transcribe-stems { display: flex; flex-direction: column; gap: 2px; }
+/* Where the chosen stems would be transcribed. With a server set up this is
+   the one place that says audio is about to leave the computer, so it reads
+   as a notice, not as part of the hint. */
+.transcribe-where { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.transcribe-where[data-place="remote"] {
+  padding: 8px 10px; border-radius: 6px;
+  background: rgba(244,183,64,0.12); color: var(--accent, #f4b740);
+  overflow-wrap: anywhere;
+}
+/* Under the stem's result, in its column. The result gives up its second
+   row to it only on a row that has one. */
+.transcribe-stem.has-place .transcribe-stem-status { grid-row: 1; }
+.transcribe-stem-place {
+  grid-column: 3; grid-row: 2; font-size: 11px; color: var(--muted); text-align: right;
+}
+.transcribe-stem-place[data-ran-on="remote"] { color: var(--accent, #f4b740); }
+.transcribe-run-local { cursor: pointer; font: inherit; text-align: center; }
 .transcribe-stem {
   display: grid; grid-template-columns: auto 1fr auto; column-gap: 10px; row-gap: 0;
   align-items: center; padding: 6px 8px; border-radius: 8px; cursor: pointer;
@@ -6292,10 +6309,13 @@ html:not(.mode-daw) #master-drawer {
 .transcribe-actions .about-link { flex: 1; cursor: pointer; font: inherit; }
 .transcribe-actions .about-link:disabled { opacity: 0.6; cursor: default; }
 .transcribe-actions [hidden], .transcribe-card [hidden] { display: none !important; }
-.transcribe-error, .transcribe-warning {
+.transcribe-error, .transcribe-warning, .transcribe-finished {
   margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45;
 }
 .transcribe-error { background: rgba(248,113,113,0.12); color: var(--danger, #f87171); }
+/* A run this dialog watched has ended: said in words, not left to be read off
+   the rows. */
+.transcribe-finished { background: rgba(74,222,128,0.12); color: #4ade80; }
 .transcribe-warning { background: rgba(244,183,64,0.12); color: var(--accent, #f4b740); }
 .transcribe-downloads {
   display: flex; flex-direction: column; gap: 10px;

@@ -310,6 +310,7 @@ def _load_audio_ffmpeg(
     duration: float | None = 180.0,
     timeout: int = TIMEOUT_ANALYZE,
     job: Job | None = None,
+    root: Path | None = None,
 ) -> tuple[object, int] | None:
     """Decode `source` to a mono float32 numpy array at `sr` via ffmpeg.
     Bypasses librosa's deprecated audioread fallback (which fires a
@@ -320,21 +321,26 @@ def _load_audio_ffmpeg(
 
     With `job`, ffmpeg is registered against it so a cancel can terminate the
     decode rather than wait it out (#748). A terminated decode reads as a
-    failure here; the caller's own cancel check is what turns it into one."""
+    failure here; the caller's own cancel check is what turns it into one.
+
+    `root` is the folder `source` must be inside: the library by default. The
+    transcription server passes its own working folder, since the audio it
+    is sent never enters a library."""
     import numpy as np
 
     # Defence in depth: even though `source` is constructed by the server
-    # (never user-typed), confirm it's a real file inside JOBS_DIR before
-    # handing it to a subprocess. Belt-and-suspenders against a future
-    # caller change that would let a path slip in from elsewhere.
+    # (never user-typed), confirm it's a real file inside JOBS_DIR (or the
+    # caller's own `root`) before handing it to a subprocess.
+    # Belt-and-suspenders against a future caller change that would let a
+    # path slip in from elsewhere.
     resolved = source.resolve()
-    jobs_resolved = JOBS_DIR.resolve()
+    jobs_resolved = (JOBS_DIR if root is None else root).resolve()
     if not resolved.is_file():
         logger.warning("analyze source is not a file: %s", source)
         return None
     if not resolved.is_relative_to(jobs_resolved):
         logger.warning(
-            "analyze source escapes JOBS_DIR (%s not under %s)",
+            "analyze source escapes its folder (%s not under %s)",
             resolved,
             jobs_resolved,
         )

@@ -1,15 +1,27 @@
 """On-demand stem transcription: the parent side.
 
 A post-hoc action on an already-"done" job (POST /api/jobs/{id}/transcription
-in app/api/transcription.py), not part of the import pipeline. Starts
-app/pipeline/notes_worker.py as a fresh process per run, the way the lead and
-backing vocal split does (app/pipeline/vocal_split.py), reads its progress,
-and returns what happened to each stem.
+in app/api/transcription.py), not part of the import pipeline. A run happens
+in one of two places, and transcribe_stems picks which:
 
-Nothing here touches the stems themselves. The worker writes each stem's
-notes under stems/transcription/ as it finishes, so whatever ends the run
-early (a cancel, a stall, a crash) leaves the stems that were done with their
-results: the error this raises carries those outcomes with it.
+- **Here.** Starts app/pipeline/notes_worker.py as a fresh process per run,
+  the way the lead and backing vocal split does (app/pipeline/vocal_split.py),
+  reads its progress, and returns what happened to each stem.
+- **On a transcription server** the user runs on another machine
+  (app/transcribe_server.py), when one is set up in Settings. Each stem's
+  audio is sent there, one request per stem, and what comes back is written
+  with the same write_notes the worker uses. Nothing downstream can tell the
+  two apart except by the ``ran_on`` each result carries.
+
+The place is the setting's, or the caller's ``where``. It is never changed on
+the way: a run sent to a server that cannot be reached ends with that reason,
+and no model is started here in its stead. Offering to run here is the
+caller's to do, as a new run.
+
+Nothing here touches the stems themselves. Each stem's notes are written
+under stems/transcription/ as it finishes, so whatever ends the run early (a
+cancel, a stall, a crash, a lost link) leaves the stems that were done with
+their results: the error this raises carries those outcomes with it.
 """
 
 from __future__ import annotations
@@ -23,11 +35,26 @@ import threading
 import time
 from pathlib import Path
 
-from app.core.config import TIMEOUT_TRANSCRIPTION, TRANSCRIPTION_WATCHDOG_POLL_SEC
+from app.core.config import (
+    TIMEOUT_TRANSCRIPTION,
+    TRANSCRIBE_ROUTES,
+    TRANSCRIBERS,
+    TRANSCRIPTION_WATCHDOG_POLL_SEC,
+)
 from app.core.models import Job, _set
 from app.core.registry import set_proc
-from app.core.settings import get_demucs_device
-from app.core.transcription_outcome import CANCELLED, CODES, TIMEOUT, WORKER_FAILED
+from app.core.settings import get_demucs_device, transcribe_remote
+from app.core.stem_files import stem_path
+from app.core.transcription_files import write_notes
+from app.core.transcription_outcome import (
+    CANCELLED,
+    CODES,
+    REMOTE_BUSY,
+    REMOTE_UNREACHABLE,
+    TIMEOUT,
+    WORKER_FAILED,
+)
+from app.pipeline import notes_remote
 from app.pipeline.errors import SeparationError
 from app.pipeline.vocal_split_status import failure_code
 
@@ -36,8 +63,13 @@ logger = logging.getLogger("stemdeck.pipeline")
 _PHASES = frozenset(("starting", "downloading", "loading", "transcribing", "finishing"))
 
 # What one stem's outcome looks like: {"status": "done" | "skipped" | "error",
-# "notes": int, "code": reason code or None, "transcriber": name}.
+# "notes": int, "code": reason code or None, "transcriber": name,
+# "ran_on": "local" | "remote"}. ``ran_on`` is where the run that produced the
+# outcome happened, a failed one included.
 Outcome = dict
+
+LOCAL = "local"
+REMOTE = "remote"
 
 
 class TranscriptionError(SeparationError):
@@ -80,16 +112,203 @@ def _outcome(raw: object) -> tuple[str, Outcome] | None:
         "notes": notes if isinstance(notes, int) and notes >= 0 else 0,
         "code": code,
         "transcriber": raw.get("transcriber") if isinstance(raw.get("transcriber"), str) else None,
+        "ran_on": LOCAL,
     }
 
 
-def transcribe_stems(job: Job, stems_dir: Path, names: list[str]) -> dict[str, Outcome]:
+def runs_on(where: str | None = None) -> str:
+    """Where a run asked for with ``where`` happens: the caller's choice, or
+    the server when one is set up and switched on, or here."""
+    if where in (LOCAL, REMOTE):
+        return where
+    return REMOTE if transcribe_remote() is not None else LOCAL
+
+
+def transcribe_stems(
+    job: Job, stems_dir: Path, names: list[str], where: str | None = None
+) -> dict[str, Outcome]:
     """Transcribe ``names`` and return each stem's outcome.
 
-    A stem that failed is an outcome, not an exception: the run goes on to the
-    others. Raises TranscriptionError only when the run itself ended early
-    (cancelled, stalled, crashed, never started), carrying the outcomes so far.
+    ``where`` is "local" or "remote"; None follows the setting. A stem that
+    failed is an outcome, not an exception: the run goes on to the others.
+    Raises TranscriptionError only when the run itself ended early (cancelled,
+    stalled, crashed, never started, the link to the server failed), carrying
+    the outcomes so far. A run that could not happen where it was sent is
+    never tried in the other place.
     """
+    if runs_on(where) == REMOTE:
+        return _transcribe_remote(job, stems_dir, names)
+    return _transcribe_local(job, stems_dir, names)
+
+
+def _show(
+    job: Job,
+    names: list[str],
+    outcomes: dict[str, Outcome],
+    stem: str | None,
+    phase: str,
+    percent: int | None = None,
+) -> None:
+    """Say where a run is, for the dialog that watches it."""
+    job.transcription_progress = {
+        "stems": list(names),
+        "stem": stem,
+        "phase": phase,
+        "percent": percent,
+        "done": len(outcomes),
+        # Which stems of this run already have their result.
+        "finished": list(outcomes),
+        "total": len(names),
+    }
+    _set(job)
+
+
+def _record(job: Job, names: list[str], outcomes: dict[str, Outcome], stem: str) -> None:
+    """Put a stem's outcome in the song's state as it happens, so the state
+    carries each result while the rest are still being transcribed."""
+    job.transcription_stems = {**(job.transcription_stems or {}), stem: outcomes[stem]}
+    left = len(names) - len(outcomes)
+    stage = (
+        f"Transcribing stems ({len(outcomes)} of {len(names)})..."
+        if left > 0
+        else "Transcribing stems..."
+    )
+    _set(job, stage=stage)
+    # The stem that just finished is no longer the current one.
+    _show(job, names, outcomes, None, "starting" if left > 0 else "finishing")
+
+
+def _cheapest_first(names: list[str]) -> list[str]:
+    """``names`` in the order a local run takes them: by transcriber, the
+    quick ones first, so their notes are stored before the slow model is
+    asked for anything."""
+
+    def cost(name: str) -> int:
+        route = TRANSCRIBE_ROUTES.get(name)
+        return TRANSCRIBERS.index(route) if route in TRANSCRIBERS else len(TRANSCRIBERS)
+
+    return sorted(names, key=cost)
+
+
+def _transcribe_remote(job: Job, stems_dir: Path, names: list[str]) -> dict[str, Outcome]:
+    """Have a transcription server transcribe ``names``, one request each.
+
+    Only a stem's audio, its name and the transcriber it is routed to leave
+    this computer (notes_remote.Link.send). The server is asked what it is
+    before any audio is sent, so a wrong token, a busy server or another
+    protocol version costs no upload."""
+    remote = transcribe_remote()
+    outcomes: dict[str, Outcome] = {}
+    if remote is None:
+        raise TranscriptionError(
+            "no transcription server is set up", code=REMOTE_UNREACHABLE, device=REMOTE
+        )
+    url, token = remote
+
+    def ended(code: str, message: str) -> TranscriptionError:
+        # A cancel closes the connection, which reads as a lost link. The
+        # flag says which it was.
+        if job.cancel_requested:
+            code, message = CANCELLED, "transcription cancelled"
+        return TranscriptionError(
+            f"transcription failed: {message}", code=code, outcomes=outcomes, device=REMOTE
+        )
+
+    _show(job, names, outcomes, None, "starting")
+    try:
+        try:
+            info = notes_remote.health(url, token)
+        except notes_remote.LinkError as exc:
+            raise ended(exc.code, str(exc)) from None
+        if info["busy"]:
+            raise ended(REMOTE_BUSY, "the server is transcribing something else")
+        logger.info(
+            "[%s] transcribing on a server (version %s, %s)",
+            job.id,
+            info["version"],
+            info["device"],
+        )
+
+        for stem in _cheapest_first(names):
+            if job.cancel_requested:
+                raise ended(CANCELLED, "transcription cancelled")
+            route = TRANSCRIBE_ROUTES.get(stem)
+            failed: str | None = None
+            result: dict | None = None
+            link = notes_remote.Link(url, token, timeout=TIMEOUT_TRANSCRIPTION)
+            # Registered where a worker process would be, so POST /cancel
+            # closes the connection and the server stops.
+            set_proc(job.id, link)
+            try:
+                _show(job, names, outcomes, stem, "starting")
+                link.send(stem, route, stem_path(stems_dir, stem))
+                for message in link.messages():
+                    if "result" in message:
+                        result = notes_remote.clean_result(message["result"], route)
+                        if result is None:
+                            failed = WORKER_FAILED
+                    elif "error" in message:
+                        failed = notes_remote.stem_error_code(message["error"])
+                    else:
+                        step = message.get("progress")
+                        if isinstance(step, dict):
+                            percent = step.get("percent")
+                            _show(
+                                job,
+                                names,
+                                outcomes,
+                                stem,
+                                step.get("phase")
+                                if step.get("phase") in _PHASES
+                                else "transcribing",
+                                percent
+                                if isinstance(percent, int) and 0 <= percent <= 100
+                                else None,
+                            )
+            except notes_remote.LinkError as exc:
+                if not exc.stem_level or job.cancel_requested:
+                    raise ended(exc.code, str(exc)) from None
+                failed = exc.code
+            except TranscriptionError:
+                raise
+            except Exception as exc:
+                # Anything unforeseen still ends the run the ordinary way,
+                # with the stems that finished: an exception of another kind
+                # would leave here without them.
+                logger.warning("[%s] the remote run failed", job.id, exc_info=True)
+                raise ended(WORKER_FAILED, type(exc).__name__) from None
+            finally:
+                set_proc(job.id, None)
+                link.close()
+
+            if result is not None and failed is None:
+                # The same file a local run writes, as each stem arrives: a
+                # run that dies on the next stem keeps this one.
+                write_notes(stems_dir, stem, ran_on=REMOTE, **result)
+                outcomes[stem] = {
+                    "status": "skipped" if result["skipped"] else "done",
+                    "notes": len(result["notes"]),
+                    "code": None,
+                    "transcriber": result["transcriber"],
+                    "ran_on": REMOTE,
+                }
+            else:
+                logger.warning("[%s] the server could not transcribe %s: %s", job.id, stem, failed)
+                outcomes[stem] = {
+                    "status": "error",
+                    "notes": 0,
+                    "code": failed or WORKER_FAILED,
+                    "transcriber": route,
+                    "ran_on": REMOTE,
+                }
+            _record(job, names, outcomes, stem)
+    finally:
+        job.transcription_progress = None
+    return outcomes
+
+
+def _transcribe_local(job: Job, stems_dir: Path, names: list[str]) -> dict[str, Outcome]:
+    """Transcribe ``names`` in a worker process on this computer."""
     device = get_demucs_device()
     env = os.environ.copy()
     # The worker arms a watchdog on this and hard-exits when we disappear, so a
@@ -131,17 +350,7 @@ def transcribe_stems(job: Job, stems_dir: Path, names: list[str]) -> dict[str, O
     outcomes: dict[str, Outcome] = {}
 
     def show(stem: str | None, phase: str, percent: int | None = None) -> None:
-        job.transcription_progress = {
-            "stems": list(names),
-            "stem": stem,
-            "phase": phase,
-            "percent": percent,
-            "done": len(outcomes),
-            # Which stems of this run already have their result.
-            "finished": list(outcomes),
-            "total": len(names),
-        }
-        _set(job)
+        _show(job, names, outcomes, stem, phase, percent)
 
     show(None, "starting")
     last_output = [time.monotonic()]
@@ -183,21 +392,7 @@ def transcribe_stems(job: Job, stems_dir: Path, names: list[str]) -> dict[str, O
                     parsed = None
                 if parsed is not None:
                     outcomes[parsed[0]] = parsed[1]
-                    # Shown as it happens: the song's state carries each stem's
-                    # result while the rest are still being transcribed.
-                    job.transcription_stems = {
-                        **(job.transcription_stems or {}),
-                        parsed[0]: parsed[1],
-                    }
-                    left = len(names) - len(outcomes)
-                    stage = (
-                        f"Transcribing stems ({len(outcomes)} of {len(names)})..."
-                        if left > 0
-                        else "Transcribing stems..."
-                    )
-                    _set(job, stage=stage)
-                    # The stem that just finished is no longer the current one.
-                    show(None, "starting" if left > 0 else "finishing")
+                    _record(job, names, outcomes, parsed[0])
                 continue
             if line.startswith("@@PROGRESS@@"):
                 try:
@@ -265,6 +460,13 @@ def transcribe_stems(job: Job, stems_dir: Path, names: list[str]) -> dict[str, O
     # A stem the worker never mentioned did not get transcribed.
     for name in names:
         outcomes.setdefault(
-            name, {"status": "error", "notes": 0, "code": WORKER_FAILED, "transcriber": None}
+            name,
+            {
+                "status": "error",
+                "notes": 0,
+                "code": WORKER_FAILED,
+                "transcriber": None,
+                "ran_on": LOCAL,
+            },
         )
     return outcomes

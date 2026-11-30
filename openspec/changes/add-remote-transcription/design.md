@@ -51,9 +51,9 @@ Alternative considered: point the Mac at a full StemDeck on the server and impor
 Versioned, small, and the same code path for progress and result.
 
 - `GET /v1/health` → `{protocol: 1, version, device, transcribers: [...], routes: {...}, busy: bool}`.
-- `POST /v1/transcriptions` multipart: `stem` (name), `audio` (the stem file as stored, MP3 or WAV), optional `transcriber` (the client's route for that stem, so a client's `STEMDECK_TRANSCRIBE_<STEM>` override is honoured). The response is streamed newline-delimited JSON: `{"progress": "..."}` lines as the worker reports them (each resets the client's stall timer), then exactly one final line: `{"result": {"transcriber", "model", "duration", "notes": [...], "skipped": null | "silent"}}` or `{"error": {"code", "message"}}`.
+- `POST /v1/transcriptions` multipart: `stem` (name), `audio` (the stem file as stored, MP3 or WAV), optional `transcriber` (the client's route for that stem, so a client's `STEMDECK_TRANSCRIBE_<STEM>` override is honoured). The response is streamed newline-delimited JSON: `{"progress": {"phase", "percent"}}` lines as the worker reports them (each resets the client's stall timer), then exactly one final line: `{"result": {"transcriber", "model", "duration", "notes": [...], "skipped": null | "silent"}}` or `{"error": {"code", "message"}}`.
 - Closing the connection is the cancel.
-- `Authorization: Bearer <token>` on both. `401` without it. `409 {"code": "busy"}` when a transcription is running. `426`-style refusal carried as `{"error": {"code": "incompatible"}}` when the client's `X-StemDeck-Protocol` header is not one the server speaks; the client also checks `/v1/health` before sending any audio.
+- `Authorization: Bearer <token>` on both. Every refusal is `{"error": {"code", "message"}}` with a status: `401` `unauthorized` without the token, `409` `busy` when a transcription is running, `426` `incompatible` when the client's `X-StemDeck-Protocol` header is not one the server speaks, `422` for a stem name or transcriber it does not have. All of these are decided before any of the upload is read. The client also checks `/v1/health` before sending any audio.
 
 Streaming a single response instead of create-then-poll keeps the server stateless between requests: there is no job table to clean up, and a dead client is noticed as a closed socket.
 
@@ -61,9 +61,11 @@ Streaming a single response instead of create-then-poll keeps the server statele
 
 `python -m app.transcribe_server --host 127.0.0.1 --port 8766` (a FastAPI app of two routes, served by the uvicorn StemDeck already depends on).
 
-- It refuses to start with a non-loopback `--host` unless `STEMDECK_TRANSCRIBE_SERVER_TOKEN` is set (minimum length enforced), and prints a generated token suggestion when none is given.
+- It refuses to start with a non-loopback `--host` unless `STEMDECK_TRANSCRIBE_SERVER_TOKEN` is set (minimum length enforced), and prints a generated token suggestion when none is given. Started on loopback without a token it answers this machine only, and refuses any request that carries an `Origin` header: a web page is the one caller that can reach loopback uninvited.
+- `--device auto|cuda|mps|cpu` (default `auto`) chooses what it computes on.
 - Transcription runs in a **persistent child process** (a serve loop added to `notes_worker`, reading one request per line on stdin as `demucs_worker` does), so models stay loaded between stems and between runs, and are unloaded after the idle period StemDeck already uses. Cancelling kills that child; the next request starts a fresh one. The parent stays responsive to health checks while a model computes.
 - Each request's audio is written to a per-request temp folder under the server's data directory, decoded there with ffmpeg, and the folder is removed in a `finally`, including on disconnect.
+- The child is started for that data folder (`notes_worker --serve <device> <folder>`) and reads audio from nowhere else. This was found on the first real run (task 5.1): the worker's decoder only read files under the library folder, so every stem a server was sent came back unreadable. The decoder now takes the folder a file must be inside, the library by default.
 - One transcription at a time behind a lock; a second request gets `busy` at once.
 - It imports none of StemDeck's library, registry or job code.
 
@@ -109,6 +111,19 @@ Added to `app/core/transcription_outcome.py`, each with a fixed sentence: `remot
 ### 9. Running the server on the Spark
 
 `docs/transcription-server.md` records what was done by hand and found to work: `uv sync --python 3.12`, then replace the three PyTorch packages (`torch==2.9.1+cu130` and `torchvision==0.24.1+cu130` from the cu130 index, `torchaudio==2.9.1` from PyPI, each without re-resolving the rest), set the token, start the server on the tailnet address. It also says what was measured there and that 2.6 does not drive that GPU. Packaging that swap (an extra, a lock per platform, or a Docker image) is left out.
+
+## Measured on the real machines
+
+Run on 2026-11-27: StemDeck on an Apple Silicon Mac, the server on the DGX Spark (GB10, `torch 2.9.1+cu130`) at its tailnet address with a token, the test song (3 min 28 s, six stems stored as MP3, 3.3 MB each).
+
+- **Six stems, server just started (every model loaded during the run): 1 min 43 s** (102.9 s), all six done: vocals 428 notes, bass 499, piano 96, drums 1,297, guitar 2,743, other 342. The earlier figure of 3 min 36 s was the whole of StemDeck running on the Spark.
+- **The Mac loaded no model.** Sampled every 15 s during the run: no worker process, no child of the backend, and the backend itself at about 40 MB.
+- **Cancel during the guitar stem.** Before: the server's worker held 3.2 GB on the GPU. Half a second after the cancel was sent (0.49 s, the ssh round trip included) the worker process was gone, nothing of it was on the GPU and the request's folder was removed. StemDeck reported `cancelled` and the stems already finished kept their notes.
+- **Server stopped during the drums stem.** StemDeck reported `remote_lost`; the three stems that had finished kept their notes and the song stayed done. A run started with the server still off ended as `remote_unreachable` in 0.02 s, with no model started on the Mac.
+- **Wrong token.** The run ended as `remote_unauthorized` in 0.04 s, before any audio was sent, and Test in Settings said the same.
+- **The same six stems transcribed on the Mac itself** (`where: "local"`, same code, MPS with YourMT3+ on the CPU): **21 min 34 s** (1,293.7 s). The server was 12.6 times faster.
+- **The notes agree.** Note counts, server against Mac: vocals 428 / 430 (-0.5%), bass 499 / 495 (+0.8%), piano 96 / 97 (-1.0%), drums 1,297 / 1,295 (+0.2%), guitar 2,743 / 2,727 (+0.6%), other 342 / 328 (+4.3%). Counting a note as the same when its pitch matches and it starts within 50 ms: vocals 90%, bass 98%, piano 99%, drums 99.8%, guitar 97%, other 96%. The two machines run different PyTorch versions (2.9.1 on CUDA, 2.6 on MPS and CPU), which is where the differences in the two neural models come from. The pitch tracker also differs a little from run to run on the same GPU: a second server run of the same vocals and bass gave 424 and 496 notes against 428 and 499, while piano, drums, guitar and other came back identical.
+- **Nothing kept.** After 13 uploads over five runs (one complete, two cancelled, one cut off, one refused) the server's data folder held no file at all: no audio, no notes, no library and no settings file.
 
 ## Risks / Trade-offs
 

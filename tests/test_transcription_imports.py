@@ -72,3 +72,44 @@ def test_the_chord_modules_themselves_import_no_model_library():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.strip() == ""
+
+
+# The transcription server (openspec change add-remote-transcription) runs on
+# a machine that is not a StemDeck library. It may share constants with the
+# app; it must not bring the library, the registry, the queue or the jobs API
+# with it, nor load a model library in the process that answers requests.
+#
+# This is about the server process. Its child is app.pipeline.notes_worker,
+# the worker a local run starts, and importing anything under app.pipeline
+# runs that package's __init__, which imports the import pipeline. The child
+# calls none of it and opens no library.
+_LIBRARY = (
+    "app.main",
+    "app.api",
+    "app.core.registry",
+    "app.core.models",
+    "app.core.settings",
+    "app.pipeline.jobqueue",
+    "app.pipeline.runner",
+    "app.pipeline.notes",
+)
+
+
+def test_the_transcription_server_imports_no_library_code():
+    code = (
+        "import sys, app.transcribe_server\n"
+        f"library = {_LIBRARY!r}\n"
+        "loaded = [m for m in sys.modules if m in library or m.startswith('app.api.')]\n"
+        f"heavy = [m for m in ({_HEAVY!r} + ('torch', 'numpy', 'librosa')) if m in sys.modules]\n"
+        "print(','.join(loaded + heavy))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == ""
+
+
+def test_importing_the_app_does_not_load_the_transcription_server():
+    code = "import sys, app.main\nprint('app.transcribe_server' in sys.modules)\n"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == "False"

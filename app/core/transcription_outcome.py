@@ -26,6 +26,20 @@ INTERRUPTED = "interrupted"
 UNSUPPORTED_PLATFORM = "unsupported_platform"
 # The notes are there, but there are no beats to snap them to.
 NO_BEAT_GRID = "no_beat_grid"
+# A run sent to a transcription server (app/pipeline/notes.py) that the link
+# itself ended. Each names which thing went wrong, because each has a
+# different remedy; none is ever followed by a quiet run on this computer.
+REMOTE_UNREACHABLE = "remote_unreachable"
+REMOTE_UNAUTHORIZED = "remote_unauthorized"
+REMOTE_BUSY = "remote_busy"
+REMOTE_INCOMPATIBLE = "remote_incompatible"
+# The link dropped after the run had started.
+REMOTE_LOST = "remote_lost"
+# The reasons that are about the link, for a caller that offers to run on
+# this computer instead.
+REMOTE_CODES = frozenset(
+    (REMOTE_UNREACHABLE, REMOTE_UNAUTHORIZED, REMOTE_BUSY, REMOTE_INCOMPATIBLE, REMOTE_LOST)
+)
 
 MESSAGES: dict[str, str] = {
     DEPENDENCY_MISSING: (
@@ -47,6 +61,25 @@ MESSAGES: dict[str, str] = {
     NO_BEAT_GRID: (
         "This song has no beat grid, so its notes cannot be placed on a grid. "
         "The notes as played are still available."
+    ),
+    REMOTE_UNREACHABLE: (
+        "The transcription server could not be reached. "
+        "Check that it is running and that its address in Settings is right."
+    ),
+    REMOTE_UNAUTHORIZED: (
+        "The transcription server refused the access token. Check the token in Settings."
+    ),
+    REMOTE_BUSY: (
+        "The transcription server is busy with another transcription. "
+        "Try again when it has finished."
+    ),
+    REMOTE_INCOMPATIBLE: (
+        "StemDeck and the transcription server need to be the same version. "
+        "Update the older one, then try again."
+    ),
+    REMOTE_LOST: (
+        "The connection to the transcription server was lost. "
+        "Stems that had finished kept their notes."
     ),
 }
 

@@ -924,6 +924,7 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
                 "notes": len(record["notes"]),
                 "code": None,
                 "transcriber": record.get("transcriber"),
+                "ran_on": record["ran_on"],
             }
     # WAV or MP3, whichever the song was stored as (#783).
     stems = [
