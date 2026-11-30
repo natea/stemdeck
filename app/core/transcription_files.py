@@ -48,10 +48,15 @@ def write_notes(
     duration: float,
     notes: list[dict],
     skipped: str | None = None,
+    ran_on: str = "local",
 ) -> Path:
     """Write one stem's result, whole or not at all: a temp file moved into
     place, so a kill mid-write never leaves half a file that reads as a
-    transcription."""
+    transcription.
+
+    ``ran_on`` is where the notes were made: "local", or "remote" for a
+    transcription server. Which server is not written: that is the machine's
+    configuration, not something about the song."""
     folder = transcription_dir(stems_dir)
     folder.mkdir(parents=True, exist_ok=True)
     record: dict = {
@@ -61,6 +66,7 @@ def write_notes(
         "model": model,
         "duration": round(float(duration), 3),
         "notes": notes,
+        "ran_on": "remote" if ran_on == "remote" else "local",
     }
     if skipped:
         record["skipped"] = skipped
@@ -89,6 +95,10 @@ def read_notes(stems_dir: Path, stem: str) -> dict | None:
     if not isinstance(record, dict) or not isinstance(record.get("notes"), list):
         return None
     record.setdefault("stem", stem)
+    # Files from before stems could be sent anywhere have no such field: they
+    # were made here.
+    if record.get("ran_on") != "remote":
+        record["ran_on"] = "local"
     return record
 
 

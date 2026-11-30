@@ -21,6 +21,9 @@ at startup), so the Settings UI can change them without a restart:
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
 - `stem_format`       - how new songs' stems are stored: wav | mp3 (#783).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
+- `transcribe_remote_url` - a transcription server's address; unset by default.
+- `transcribe_remote_token` - that server's access token.
+- `transcribe_remote_enabled` - whether stems are sent there to be transcribed.
 
 Defaults fall back to the config.py constants (which honor their env vars), so
 nothing changes until the user overrides a value.
@@ -885,3 +888,176 @@ def discogs_token_hint() -> str | None:
     """The last two characters of the token, for the Settings field, or None."""
     token = get_discogs_token()
     return token[-DISCOGS_TOKEN_HINT_CHARS:] if token else None
+
+
+# ── transcription server ──
+# Where stems are sent to be transcribed, when the user has a second machine
+# for it (app/transcribe_server.py; openspec change add-remote-transcription).
+# Unset, which is the default, nothing changes and no audio leaves this
+# computer. STEMDECK_TRANSCRIBE_REMOTE_URL and STEMDECK_TRANSCRIBE_REMOTE_TOKEN
+# seed the two values; what is saved in Settings wins over them.
+#
+# The token is a secret as the AcoustID key and the Discogs token are: never
+# logged, never put in a URL, and never handed back by the API, which publishes
+# only whether one is set and a masked form ending in its last four characters.
+TRANSCRIBE_REMOTE_URL_MAX_CHARS = 2048
+TRANSCRIBE_REMOTE_TOKEN_HINT_CHARS = 4
+
+
+def check_transcribe_remote_url(value: object) -> str:
+    """``value`` as a transcription server's address, or ValueError with a
+    sentence that is safe to show (it never repeats what was typed).
+
+    An address is http or https, a host and an optional port and path. It
+    carries no user name or password (the token is the credential, and it goes
+    in a header), and no query or fragment. A bare ``host:port`` is taken as
+    http, which is what a tailnet or LAN address is."""
+    from urllib.parse import urlsplit
+
+    text = value.strip() if isinstance(value, str) else ""
+    if not text or len(text) > TRANSCRIBE_REMOTE_URL_MAX_CHARS or any(c.isspace() for c in text):
+        raise ValueError("transcribe_remote_url must be an http or https address")
+    if "://" not in text:
+        text = "http://" + text
+    try:
+        parts = urlsplit(text)
+        port = parts.port  # raises ValueError for a port that is not one
+    except ValueError:
+        raise ValueError("transcribe_remote_url must be an http or https address") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("transcribe_remote_url must be an http or https address")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("transcribe_remote_url must not hold a user name or password")
+    if parts.query or parts.fragment:
+        raise ValueError("transcribe_remote_url must not hold a query or a fragment")
+    host = parts.hostname
+    if ":" in host:  # an IPv6 literal goes back in its brackets
+        host = f"[{host}]"
+    netloc = host if port is None else f"{host}:{port}"
+    return f"{parts.scheme}://{netloc}{parts.path.rstrip('/')}"
+
+
+def _default_transcribe_remote_url() -> str | None:
+    try:
+        return check_transcribe_remote_url(os.environ.get("STEMDECK_TRANSCRIBE_REMOTE_URL", ""))
+    except ValueError:
+        return None
+
+
+def get_transcribe_remote_url() -> str | None:
+    """The server's address, whether or not it is switched on."""
+    with _LOCK:
+        value = _ensure().get("transcribe_remote_url")
+    if isinstance(value, str):
+        try:
+            return check_transcribe_remote_url(value)
+        except ValueError:
+            pass
+    return _default_transcribe_remote_url()
+
+
+def set_transcribe_remote_url(value: str | None) -> str | None:
+    """Persist the address, or forget it when given empty/None. Raises
+    ValueError when it is not an address."""
+    with _LOCK:
+        if value is None or not str(value).strip():
+            _ensure().pop("transcribe_remote_url", None)
+            _save()
+            return None
+        url = check_transcribe_remote_url(value)
+        _ensure()["transcribe_remote_url"] = url
+        _save()
+        return url
+
+
+def _default_transcribe_remote_token() -> str | None:
+    from app.core.remote_protocol import token_ok
+
+    token = os.environ.get("STEMDECK_TRANSCRIBE_REMOTE_TOKEN", "").strip()
+    return token if token_ok(token) else None
+
+
+def get_transcribe_remote_token() -> str | None:
+    from app.core.remote_protocol import token_ok
+
+    with _LOCK:
+        value = _ensure().get("transcribe_remote_token")
+    return value if token_ok(value) else _default_transcribe_remote_token()
+
+
+def set_transcribe_remote_token(value: str | None) -> str | None:
+    """Persist the token, or clear it when given empty/None. Raises ValueError,
+    without the value in the message, when it cannot be a token."""
+    from app.core.remote_protocol import TOKEN_MAX_CHARS, TOKEN_MIN_CHARS, token_ok
+
+    with _LOCK:
+        if value is None or not str(value).strip():
+            _ensure().pop("transcribe_remote_token", None)
+            _save()
+            return None
+        token = str(value).strip()
+        if not token_ok(token):
+            raise ValueError(
+                f"transcribe_remote_token must be {TOKEN_MIN_CHARS} to {TOKEN_MAX_CHARS} "
+                "printable characters with no spaces"
+            )
+        _ensure()["transcribe_remote_token"] = token
+        _save()
+        return token
+
+
+def transcribe_remote_token_mask() -> str | None:
+    """The token as the Settings field may show it: its last four characters
+    behind a mask ("sd-****abcd"), or None when there is none."""
+    token = get_transcribe_remote_token()
+    if not token:
+        return None
+    lead = "sd-" if token.startswith("sd-") else ""
+    return f"{lead}****{token[-TRANSCRIBE_REMOTE_TOKEN_HINT_CHARS:]}"
+
+
+def get_transcribe_remote_enabled() -> bool:
+    """Whether stems are sent to the server: there is an address, and the
+    switch has not been turned off. Off without an address whatever the
+    switch says, so the default is that nothing leaves this computer."""
+    if get_transcribe_remote_url() is None:
+        return False
+    with _LOCK:
+        return _ensure().get("transcribe_remote_enabled") is not False
+
+
+def set_transcribe_remote_enabled(value: bool) -> bool:
+    """Turn sending on or off without forgetting the address."""
+    with _LOCK:
+        _ensure()["transcribe_remote_enabled"] = bool(value)
+        _save()
+    return get_transcribe_remote_enabled()
+
+
+def transcribe_remote() -> tuple[str, str] | None:
+    """The address and token to transcribe with, or None when stems stay
+    here. The token is "" for a server that asks for none (one on this
+    machine)."""
+    if not get_transcribe_remote_enabled():
+        return None
+    url = get_transcribe_remote_url()
+    return None if url is None else (url, get_transcribe_remote_token() or "")
+
+
+def remote_host(url: str | None) -> str | None:
+    """The host of an address, with its port when it has one: what the app
+    shows to say where stems go. Never the path, and never a credential."""
+    from urllib.parse import urlsplit
+
+    if not url:
+        return None
+    try:
+        return urlsplit(url).netloc.rsplit("@", 1)[-1] or None
+    except ValueError:
+        return None
+
+
+def transcribe_remote_host() -> str | None:
+    """The configured server's host for display, or None when it is off."""
+    remote = transcribe_remote()
+    return remote_host(remote[0]) if remote is not None else None

@@ -1,7 +1,7 @@
 """Stem transcription: turn a finished song's stems into notes, and take them
 out as JSON, MIDI or MusicXML.
 
-    POST /api/jobs/{id}/transcription            start a run (body: {stems?})
+    POST /api/jobs/{id}/transcription            start a run (body: {stems?, where?})
     GET  /api/jobs/{id}/transcription            the notes, as played or quantised
     GET  /api/jobs/{id}/transcription.mid        a MIDI file
     GET  /api/jobs/{id}/transcription.musicxml   a MusicXML score
@@ -10,8 +10,9 @@ out as JSON, MIDI or MusicXML.
     PATCH /api/jobs/{id}/transcription/tab       change them
 
 Transcribing is a post-hoc action on a "done" job, like the lead and backing
-vocal split: it runs a worker process under the pipeline lock, its failure
-never fails the song, and POST /api/jobs/{id}/cancel stops it. What it stores
+vocal split: it runs a worker process under the pipeline lock (or, with a
+transcription server set up, sends each stem there), its failure never fails
+the song, and POST /api/jobs/{id}/cancel stops it. What it stores
 is the notes as the model found them. The quantised forms are worked out from
 those and the song's current beat grid on every request, so a corrected grid
 shows up in the next download with no model run.
@@ -23,12 +24,13 @@ import asyncio
 import logging
 import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from app.api.config import transcription_available
+from app.api.config import transcription_available, transcription_local_available
 from app.api.jobs import _job_state, _pipeline_lock
 from app.api.stems import _title_slug
 from app.core.beat_files import read_grid
@@ -52,17 +54,19 @@ from app.core.models import Job, JobBusy, _set
 from app.core.registry import get as registry_get
 from app.core.registry import operation as registry_operation
 from app.core.registry import persist as registry_persist
+from app.core.settings import transcribe_remote
 from app.core.stem_files import stem_exists
 from app.core.tab_files import TabSettingsError, read_tab, update_tab
 from app.core.transcription_files import read_notes, transcribed_stems
 from app.core.transcription_outcome import (
     CANCELLED,
     NO_BEAT_GRID,
+    REMOTE_UNREACHABLE,
     UNSUPPORTED_PLATFORM,
     WORKER_FAILED,
     message_for,
 )
-from app.pipeline.notes import TranscriptionError, transcribe_stems
+from app.pipeline.notes import LOCAL, REMOTE, TranscriptionError, runs_on, transcribe_stems
 from app.pipeline.quantize import NoBeatGrid, bars_of, grid_beats, quantize
 
 logger = logging.getLogger("stemdeck.api")
@@ -91,6 +95,10 @@ class TranscriptionRequest(BaseModel):
     # None transcribes every stem the song has. Bounded: there are eight stem
     # names, and a request is not a place to send a megabyte of them.
     stems: list[str] | None = Field(default=None, max_length=32)
+    # "local" or "remote"; None follows the setting. This is how "run on this
+    # computer instead" is asked for after a run sent to the server failed:
+    # as a new run, said out loud, never as a fallback the server chose.
+    where: Literal["local", "remote"] | None = None
 
 
 def _done_job(job_id: str) -> tuple[Job, Path]:
@@ -134,10 +142,22 @@ async def start_transcription(job_id: str, body: TranscriptionRequest | None = N
     (app.core.config.TRANSCRIBE_ROUTES). The response arrives when the run
     ends and is the job's state; while it runs the job reports
     ``transcription: "running"``. A stem that fails is reported in
-    ``transcription_stems`` and does not stop the others."""
+    ``transcription_stems`` and does not stop the others.
+
+    With a transcription server set up in Settings the stems are sent there,
+    unless ``where`` is ``"local"``; each stem's result says where it was
+    made (``ran_on``). A run that cannot happen where it was sent ends with
+    the reason. It is never moved to the other place."""
     job, stems_dir = _done_job(job_id)
     if not transcription_available():
         return _refusal(501, "transcription is not available here", UNSUPPORTED_PLATFORM)
+    # Settled now and handed to the run, so a setting changed while the run
+    # waits its turn does not move it.
+    place = runs_on(body.where if body is not None else None)
+    if place == LOCAL and not transcription_local_available():
+        return _refusal(501, "transcription is not available here", UNSUPPORTED_PLATFORM)
+    if place == REMOTE and transcribe_remote() is None:
+        return _refusal(422, "no transcription server is set up", REMOTE_UNREACHABLE)
     if job.transcription == "running":
         raise HTTPException(status_code=409, detail="transcription already running")
     # Refused, not queued behind it: a split or a fill is writing stems this
@@ -178,10 +198,10 @@ async def start_transcription(job_id: str, body: TranscriptionRequest | None = N
                 raise TranscriptionError(
                     "transcription cancelled before it started", code=CANCELLED
                 )
-            logger.info("[%s] transcription started: %s", job_id, ", ".join(names))
+            logger.info("[%s] transcription started (%s): %s", job_id, place, ", ".join(names))
             started = time.monotonic()
             with registry_operation("transcribe"):
-                outcomes = await asyncio.to_thread(transcribe_stems, job, stems_dir, names)
+                outcomes = await asyncio.to_thread(transcribe_stems, job, stems_dir, names, place)
     except Exception as e:
         logger.warning("[%s] transcription failed: %s", job_id, e, exc_info=True)
         # The song stays done with all its stems, and the stems the run did

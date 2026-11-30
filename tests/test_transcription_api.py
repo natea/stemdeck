@@ -89,9 +89,11 @@ def _store(jobs_dir, stem, notes, transcriber="crepe", skipped=None):
 def _fake_run(outcome_for=None, raises=None):
     """A stand-in for transcribe_stems that writes notes like the worker."""
     calls: list[list[str]] = []
+    places: list[str | None] = []
 
-    def run(job, stems_dir, names):
+    def run(job, stems_dir, names, where=None):
         calls.append(list(names))
+        places.append(where)
         outcomes = {}
         for name in names:
             custom = (outcome_for or {}).get(name)
@@ -107,6 +109,7 @@ def _fake_run(outcome_for=None, raises=None):
         return outcomes
 
     run.calls = calls
+    run.places = places
     return run
 
 
@@ -140,7 +143,7 @@ def test_the_song_reports_running_while_it_runs(client, jobs_dir, monkeypatch):
     job = _song(jobs_dir)
     seen = {}
 
-    def run(j, stems_dir, names):
+    def run(j, stems_dir, names, where=None):
         seen["state"] = j.transcription
         seen["busy"] = j.post_hoc_running()
         seen["stage"] = j.stage_message
@@ -572,5 +575,6 @@ def test_a_song_rebuilt_from_its_folder_still_knows_its_transcription(jobs_dir):
         "notes": 1,
         "code": None,
         "transcriber": "crepe",
+        "ran_on": "local",
     }
     assert job.transcription_stems["piano"]["status"] == "skipped"

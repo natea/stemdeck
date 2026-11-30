@@ -309,12 +309,12 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .stems-location-size { flex-shrink: 0; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.stems-location-msg, .exports-location-msg, .reaper-app-msg, .cookies-file-msg, .acoustid-key-msg, .discogs-token-msg, .idle-unload-msg {
+.stems-location-msg, .exports-location-msg, .reaper-app-msg, .cookies-file-msg, .acoustid-key-msg, .discogs-token-msg, .idle-unload-msg, .remote-server-msg {
   margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--muted);
 }
 .stems-location-msg:empty, .exports-location-msg:empty, .reaper-app-msg:empty, .cookies-file-msg:empty, .idle-unload-msg:empty { display: none; }
 .stems-location-msg.error, .exports-location-msg.error, .reaper-app-msg.error, .cookies-file-msg,
-.acoustid-key-msg.error, .discogs-token-msg.error, .idle-unload-msg.error { color: var(--danger); }
+.acoustid-key-msg.error, .discogs-token-msg.error, .idle-unload-msg.error, .remote-server-msg.error { color: var(--danger); }
 .stems-location-msg.ok { color: var(--accent); }
 
 .library-editor-status.out-of-sync { color: var(--danger); font-weight: 600; }
@@ -370,6 +370,22 @@
 }
 .acoustid-register:hover, .discogs-register:hover { text-decoration: underline; }
 .discogs-privacy { margin-top: 6px; }
+/* Transcription server: address and token side by side, the buttons under
+   them, then the warning and the line that says what is saved. */
+.remote-server-privacy { margin-top: 6px; }
+.remote-server-fields { display: flex; align-items: center; gap: 10px; }
+.remote-server-fields .settings-text-input { flex: 1; min-width: 0; margin-top: 0; }
+.remote-server-fields .set-remote-url { flex: 1.6; }
+.remote-server-buttons { display: flex; gap: 10px; margin-top: 10px; }
+/* A class of its own, not .settings-net-warn: the Network pane's code finds
+   that one by class and writes its own sentence into it. */
+.remote-server-warn {
+  margin-top: 10px; padding: 9px 12px; border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--fg); font-size: 12.5px; line-height: 1.5;
+}
+.remote-server-warn.hidden { display: none; }
 
 /* ── Export ── */
 .video-encoder-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 0 0 18px; }

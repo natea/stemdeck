@@ -29,6 +29,30 @@ then exactly one of:
                                {"message": str, "code": reason code}
 
 Reason codes are app.core.transcription_outcome.CODES.
+
+A second way to run it, for the transcription server
+(app/transcribe_server.py): `python -m app.pipeline.notes_worker --serve
+<device> <folder>`. `<folder>` is the server's working folder: the only place
+this process will read audio from, since what a server is sent never enters a
+library. That one **is** persistent, as demucs_worker.py is: a server exists
+to transcribe, so its models stay loaded between stems and between runs. It
+writes "@@READY@@" once, then reads one JSON request per line on stdin
+
+  {"audio": "<path>", "stem": "<name>", "transcriber": "<name>" | null}
+
+and answers each on stderr with the same progress lines as above and exactly
+one
+
+  "@@RESULT@@<json object>"  {"stem", "status": "done" | "skipped" | "error",
+                              "code": reason code or null, "transcriber",
+                              "model", "duration", "notes": [...],
+                              "skipped": null | "silent"}
+
+It writes no file: the notes travel in the result, because the machine it runs
+on keeps no library. A failed request is a result, not an exit; EOF on stdin
+ends the loop. The stem is decoded, checked for silence, routed, loaded and
+transcribed by the same functions as the one-shot run, so the two cannot drift
+apart.
 """
 
 from __future__ import annotations
@@ -96,11 +120,14 @@ def _code(phase: str, exc: BaseException) -> str:
         return WORKER_FAILED
 
 
-def _decode(path: Path, sample_rate: int):
-    """The whole stem as mono float32 at ``sample_rate``, or None."""
+def _decode(path: Path, sample_rate: int, root: Path | None = None):
+    """The whole stem as mono float32 at ``sample_rate``, or None. ``root``
+    is the folder the file must be inside: the library unless given."""
     from app.pipeline.analyze import _load_audio_ffmpeg
 
-    loaded = _load_audio_ffmpeg(path, sr=sample_rate, duration=None, timeout=TIMEOUT_TRANSCRIPTION)
+    loaded = _load_audio_ffmpeg(
+        path, sr=sample_rate, duration=None, timeout=TIMEOUT_TRANSCRIPTION, root=root
+    )
     return None if loaded is None else loaded[0]
 
 
@@ -156,6 +183,30 @@ def _hook_progress(stem: str) -> None:
     notes_adapters.progress_hook = hook
 
 
+def _is_silent(audio) -> bool:
+    """Whether a decoded stem holds nothing worth loading a model for."""
+    import numpy as np
+
+    return audio.size == 0 or float(np.max(np.abs(audio))) < TRANSCRIBE_SILENCE_PEAK
+
+
+def _transcribe(transcriber, on: str, name: str, audio, stem: str, factories):
+    """``stem``'s notes, and the transcriber and device that made them.
+
+    A transcription that fails on the GPU is tried once on the CPU with a
+    fresh transcriber, which the caller then keeps: the GPU that failed once
+    is not asked again for the stems that follow."""
+    try:
+        return transcriber.transcribe(audio, stem), transcriber, on
+    except Exception as exc:
+        if on == "cpu" or isinstance(exc, MemoryError):
+            raise
+        _emit(f"{name}: failed on {on} ({exc}); trying the CPU")
+        transcriber = factories[name]()
+        on = _load(transcriber, name, "cpu")
+        return transcriber.transcribe(audio, stem), transcriber, on
+
+
 def run(
     device: str,
     stems_dir: Path,
@@ -203,7 +254,7 @@ def run(
                 if audio is None:
                     raise RuntimeError(f"could not read the {stem} stem")
                 audio = np.asarray(audio, dtype=np.float32)
-                if audio.size == 0 or float(np.max(np.abs(audio))) < TRANSCRIBE_SILENCE_PEAK:
+                if _is_silent(audio):
                     write_notes(
                         stems_dir,
                         stem,
@@ -239,15 +290,7 @@ def run(
             _emit(f"transcribing {stem} with {name}")
             _progress_line(stem, "transcribing")
             try:
-                try:
-                    notes = transcriber.transcribe(audio, stem)
-                except Exception as exc:
-                    if on == "cpu" or isinstance(exc, MemoryError):
-                        raise
-                    _emit(f"{name}: failed on {on} ({exc}); trying the CPU")
-                    transcriber = factories[name]()
-                    on = _load(transcriber, name, "cpu")
-                    notes = transcriber.transcribe(audio, stem)
+                notes, transcriber, on = _transcribe(transcriber, on, name, audio, stem, factories)
                 write_notes(
                     stems_dir,
                     stem,
@@ -266,10 +309,161 @@ def run(
     return outcomes
 
 
+def serve_one(
+    request: Mapping,
+    loaded: dict[str, tuple[object, str]],
+    device: str,
+    *,
+    factories: Mapping[str, Callable[[], object]],
+    decode: Callable[[Path, int], object] = _decode,
+    routes: Mapping[str, str] | None = None,
+) -> dict:
+    """One request of the serve loop: the stem's result, notes included.
+
+    ``loaded`` holds the transcribers already loaded, by name, with the device
+    each ended up on. It is what makes the second stem of a kind cost no load,
+    and it is changed here: a transcriber joins it once loaded and leaves it
+    when it fails, so the next request starts from a fresh one."""
+    import numpy as np
+
+    routes = TRANSCRIBE_ROUTES if routes is None else routes
+    stem = request.get("stem")
+    stem = stem if isinstance(stem, str) else ""
+    asked = request.get("transcriber")
+    name = asked if isinstance(asked, str) and asked else routes.get(stem)
+    result: dict = {
+        "stem": stem,
+        "status": "error",
+        "code": WORKER_FAILED,
+        "transcriber": name if isinstance(name, str) else None,
+        "model": None,
+        "duration": 0.0,
+        "notes": [],
+        "skipped": None,
+    }
+    audio_path = request.get("audio")
+    if name not in factories or not isinstance(audio_path, str) or not audio_path:
+        return result
+
+    kept = loaded.get(name)
+    transcriber = kept[0] if kept is not None else factories[name]()
+    rate = transcriber.sample_rate
+    result["model"] = transcriber.model
+    try:
+        audio = decode(Path(audio_path), rate)
+        if audio is None:
+            raise RuntimeError(f"could not read the {stem} stem")
+        audio = np.asarray(audio, dtype=np.float32)
+    except Exception as exc:
+        _emit(f"{stem}: could not be read: {exc}")
+        result["code"] = _code("separate", exc)
+        return result
+    result["duration"] = round(len(audio) / rate, 3)
+    # Before any model: a silent stem costs a decode and nothing else.
+    if _is_silent(audio):
+        return {**result, "status": "skipped", "code": None, "skipped": "silent"}
+
+    if kept is None:
+        _emit(f"loading the {name} transcriber for {stem}")
+        _progress_line(stem, "loading")
+        _hook_progress(stem)
+        try:
+            on = _load(transcriber, name, device)
+        except Exception as exc:
+            _emit(f"{name}: could not load: {exc}")
+            result["code"] = _code("import" if isinstance(exc, ImportError) else "load", exc)
+            return result
+        loaded[name] = (transcriber, on)
+    else:
+        on = kept[1]
+
+    _emit(f"transcribing {stem} with {name}")
+    _progress_line(stem, "transcribing")
+    try:
+        notes, transcriber, on = _transcribe(transcriber, on, name, audio, stem, factories)
+    except Exception as exc:
+        _emit(f"{stem}: transcription failed: {exc}")
+        # Whatever state the failure left the model in is not handed to the
+        # next stem.
+        loaded.pop(name, None)
+        gc.collect()
+        result["code"] = _code("separate", exc)
+        return result
+    loaded[name] = (transcriber, on)
+    return {**result, "status": "done", "code": None, "notes": notes}
+
+
+def serve(
+    device: str,
+    lines,
+    *,
+    transcribers: Mapping[str, Callable[[], object]] | None = None,
+    decode: Callable[[Path, int], object] | None = None,
+    routes: Mapping[str, str] | None = None,
+    root: Path | None = None,
+) -> None:
+    """Answer one request per line of ``lines`` until they end, keeping every
+    transcriber loaded in between. See the module docstring for the protocol.
+
+    ``root`` is the folder requests' audio must be inside. A request naming a
+    file anywhere else is answered as unreadable, whoever sent it."""
+    factories = _default_transcribers() if transcribers is None else transcribers
+    if decode is None:
+
+        def decode(path: Path, sample_rate: int):
+            return _decode(path, sample_rate, root)
+
+    loaded: dict[str, tuple[object, str]] = {}
+    _emit("@@READY@@")
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        stem = ""
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict):
+                raise ValueError("a request is a JSON object")
+            if isinstance(request.get("stem"), str):
+                stem = request["stem"]
+            result = serve_one(
+                request, loaded, device, factories=factories, decode=decode, routes=routes
+            )
+        except Exception as exc:
+            # One bad request, or one failure nothing below caught, costs that
+            # request and leaves the loop serving.
+            _emit(f"request failed: {exc}")
+            result = {
+                "stem": stem,
+                "status": "error",
+                "code": _code("unknown", exc),
+                "transcriber": None,
+                "model": None,
+                "duration": 0.0,
+                "notes": [],
+                "skipped": None,
+            }
+        _emit("@@RESULT@@" + json.dumps(result))
+
+
 def main() -> None:
     # A Force-Quit of the app otherwise orphans this process holding the GPU
     # and several GB of model (#519).
     arm_parent_watchdog()
+    if len(sys.argv) >= 2 and sys.argv[1] == "--serve":
+        if len(sys.argv) < 4:
+            _emit(
+                "@@ERROR@@"
+                + json.dumps(
+                    {
+                        "message": "usage: notes_worker --serve <device> <folder>",
+                        "code": WORKER_FAILED,
+                    }
+                )
+            )
+            sys.exit(1)
+        serve(sys.argv[2], sys.stdin, root=Path(sys.argv[3]))
+        return
     if len(sys.argv) < 4:
         _emit(
             "@@ERROR@@"

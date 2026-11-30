@@ -29,7 +29,7 @@
 
 <p align="center">
   <b>Drop in a song. Get every instrument on its own track. Practice with them.</b><br>
-  <sub>Runs on your own computer: no account, no subscription, and your audio is not uploaded.</sub>
+  <sub>Runs on your own computer: no account, no subscription, and your audio is not uploaded, unless you set up a <a href="docs/transcription-server.md">transcription server</a> of your own.</sub>
 </p>
 
 <p align="center">
@@ -49,9 +49,9 @@
   <img src="imgs/screenshot/stemdeck.png" alt="The StemDeck studio: a song split into vocals, drums, bass, guitar, piano and other, each on its own lane" width="100%">
 </p>
 
-StemDeck splits a song into up to six stems, vocals, drums, bass, guitar, piano and other, and opens them in a studio where you can mute, solo, slow down, loop, change the key and play along with a click. Sing along in Karaoke, or film yourself playing along in Performance. Drop in an audio file or paste a YouTube or SoundCloud link. Separation runs on your own machine, and StemDeck does not upload your audio.
+StemDeck splits a song into up to six stems, vocals, drums, bass, guitar, piano and other, and opens them in a studio where you can mute, solo, slow down, loop, change the key and play along with a click. Sing along in Karaoke, or film yourself playing along in Performance. Drop in an audio file or paste a YouTube or SoundCloud link. Separation runs on your own machine, and StemDeck does not upload your audio, with one exception you would set up yourself: a [transcription server](docs/transcription-server.md).
 
-> **A separation tool, not a downloader.** StemDeck is for processing audio you have the right to use. What you import, the stems made from it, and the takes you record, are saved in your library folder on the machine that runs StemDeck; StemDeck does not upload or share them. See the [Disclaimer](#disclaimer).
+> **A separation tool, not a downloader.** StemDeck is for processing audio you have the right to use. What you import, the stems made from it, and the takes you record, are saved in your library folder on the machine that runs StemDeck; StemDeck does not upload or share them. The one exception is one you set up yourself: with a [transcription server](docs/transcription-server.md) of your own, the stems you transcribe are sent to it. See the [Disclaimer](#disclaimer).
 
 
 <a name="download"></a>
@@ -158,7 +158,8 @@ In Performance mode:
 - **Sections** such as verse, chorus and solo, detected for you (experimental) or marked by hand.
 - **Synced lyrics** from LRCLIB, with timing you can fix by tapping along. With an NVIDIA GPU, or an AMD one on Linux, StemDeck can also write them down from the vocals when none are found.
 - **Song and artist details** from MusicBrainz, Wikipedia and, optionally, Discogs.
-- **The notes of each part** (experimental), transcribed on demand: a pitch tracker for vocals and bass, a piano model for piano, and a multi-instrument model for guitar, drums and the rest. Not on Intel Macs.
+- **The notes of each part** (experimental), transcribed on demand: a pitch tracker for vocals and bass, a piano model for piano, and a multi-instrument model for guitar, drums and the rest. Not on Intel Macs, unless a transcription server is set up.
+- **A second computer for the slow part** (optional). Transcribing is slow without a strong graphics card. Run a [transcription server](docs/transcription-server.md) on a faster machine of your own and StemDeck sends each stem there and gets the notes back, while the library, the player and the files stay where you sit. The six stems of one 3.5 minute song took 1 minute 43 seconds that way, against 21 minutes 34 seconds on the Apple Silicon Mac that sent them. Off until you enter an address in **Settings > General**, and the Transcribe dialog names the machine before anything is sent.
 - **Sheet music and tab that follow the song** (experimental). The **Notation** view shows the transcribed parts as sheet music under the lanes, with a cursor on the bar you are hearing, at any speed and inside a loop. Click a bar to go there. Guitar and bass can be shown as **staff, tab, or both**, in standard tuning, drop D, half step down and others, or strings you type in, with a **capo**. Choose which stems are shown, the zoom, and how finely notes are snapped. Notes a tuning cannot reach are counted, and StemDeck suggests a tuning that reaches them. It makes no sound of its own, and works offline.
 - **The chords of a song** (experimental, [Labs](docs/chords.md)). The **Chords** strip shows them along the timeline and lights the one that is sounding. They are detected on your computer when you ask, written for the key you are hearing, and yours to correct: the result is a draft, and it is weakest on jazz.
 
@@ -198,7 +199,7 @@ StemDeck is not trying to beat the commercial stem-separation services. It cover
 | **Where it runs** | On your own machine | Usually in the cloud, so your audio is uploaded |
 | **Account** | None | Usually required |
 | **Internet** | For links, the first model download, update checks, and song details and lyrics | Usually needed to process audio |
-| **Privacy** | Your audio is not uploaded; song names are looked up for details and lyrics | Processed on their servers, under their own retention policy |
+| **Privacy** | Your audio is not uploaded, unless you set up your own transcription server, which is sent the stems you transcribe; song names are looked up for details and lyrics | Processed on their servers, under their own retention policy |
 | **Separation model** | Demucs `htdemucs_6s`, open source from Meta | Their own models, which may give better results |
 | **Stems** | 6, plus lead and backing vocals | Varies; some offer more instruments |
 | **Speed** | Depends on your hardware: fast on a GPU, slow on a CPU | Fast on any hardware |
@@ -259,6 +260,7 @@ StemDeck is free and **does not accept any money, sponsorship, or funding**  fro
 | **[Build from source](docs/build-from-source.md)** | The macOS app, a web server on any platform, Docker and Unraid |
 | **[Configuration](docs/configuration.md)** | Environment variables, and serving other devices over https |
 | **[HTTP API](docs/api.md)** | The endpoints the web app uses |
+| **[Transcription server](docs/transcription-server.md)** | Transcribing stems on a second machine you run, and what is sent to it |
 | **[Chords](docs/chords.md)** | The Chords strip (Labs): how to use it, how good it is, how chords are stored |
 | **[Troubleshooting](docs/troubleshooting.md)** | Common problems, and what lives where on disk |
 | **[Model licenses](docs/models.md)** | Where each machine-learning model's license comes from |
@@ -279,7 +281,7 @@ StemDeck is built on **[Python 3.12](https://python.org)** managed via **[uv](ht
 
 ## <img src="imgs/readme/flag.svg" width="26" align="top" alt=""> Disclaimer
 
-StemDeck is a local audio stem separation tool intended for personal study, research, and experimentation. It is not a downloading service. Audio you import, the stems made from it, and the takes you record, are saved only in the library folder on the machine that runs StemDeck, and StemDeck does not upload, share or redistribute them. To find song details and lyrics it sends the song's name to the services named in its Settings and, only if you add an AcoustID key, an audio fingerprint; it does not send the audio itself.
+StemDeck is a local audio stem separation tool intended for personal study, research, and experimentation. It is not a downloading service. Audio you import, the stems made from it, and the takes you record, are saved only in the library folder on the machine that runs StemDeck, and StemDeck does not upload, share or redistribute them. To find song details and lyrics it sends the song's name to the services named in its Settings and, only if you add an AcoustID key, an audio fingerprint; it does not send the audio itself. The one case where audio leaves the machine is a [transcription server](docs/transcription-server.md) you set up yourself: with one switched on, the audio of the stems you transcribe is sent to the address you entered, and nowhere else.
 
 YouTube and SoundCloud link support is provided via [yt-dlp](https://github.com/yt-dlp/yt-dlp) as a convenience. Automated downloading may violate YouTube's Terms of Service. You, the user, are solely responsible for ensuring you have the right to process any audio you submit, complying with the terms of service of any site you download from, and respecting the copyright of the material you work with.
 

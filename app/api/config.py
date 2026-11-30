@@ -15,6 +15,7 @@ from app.core.config import (
     STEM_NAMES,
     TRANSCRIBE_ROUTES,
 )
+from app.core.settings import get_transcribe_remote_enabled, transcribe_remote_host
 
 router = APIRouter()
 
@@ -30,9 +31,19 @@ def get_config() -> dict:
         "stem_names": list(STEM_NAMES),
         "extra_stem_names": list(EXTRA_STEM_NAMES),
         # Stem transcription (POST /api/jobs/{id}/transcription). False where
-        # its model runtimes are not installed (Intel macOS, pyproject.toml):
-        # the client then shows no Transcribe control at all.
+        # its model runtimes are not installed (Intel macOS, pyproject.toml)
+        # and no transcription server is set up: the client then shows no
+        # Transcribe control at all.
         "transcription_available": transcription_available(),
+        # Whether this computer can transcribe by itself, server or no
+        # server: what decides if "run on this computer instead" is offered.
+        "transcription_local_available": transcription_local_available(),
+        # Where a run started now would happen: "remote" when a transcription
+        # server is set up and switched on, else "local", else null where
+        # there is nowhere. With "remote", the host stems are sent to, for
+        # the app to show before anything is sent.
+        "transcription_runs_on": transcription_runs_on(),
+        "transcription_remote_host": transcribe_remote_host(),
         # Which kind of transcriber each stem goes to, so the client can say
         # what a stem will be transcribed with before anyone asks.
         "transcription_routes": dict(TRANSCRIBE_ROUTES),
@@ -46,9 +57,22 @@ def get_config() -> dict:
     }
 
 
-def transcription_available() -> bool:
-    """Whether this install can transcribe stems at all."""
+def transcription_local_available() -> bool:
+    """Whether this install can transcribe stems on this computer."""
     return not (sys.platform == "darwin" and platform.machine() == "x86_64")
+
+
+def transcription_available() -> bool:
+    """Whether a transcription can be started at all: here, or on a
+    transcription server that is set up and switched on."""
+    return transcription_local_available() or get_transcribe_remote_enabled()
+
+
+def transcription_runs_on() -> str | None:
+    """Where a run started now would happen, or None when nowhere."""
+    if get_transcribe_remote_enabled():
+        return "remote"
+    return "local" if transcription_local_available() else None
 
 
 def chords_available() -> bool:

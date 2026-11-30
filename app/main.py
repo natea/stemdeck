@@ -84,6 +84,9 @@ from app.core.settings import (
     get_stem_format,
     get_stem_mp3_kbps,
     get_transcribe_lyrics,
+    get_transcribe_remote_enabled,
+    get_transcribe_remote_token,
+    get_transcribe_remote_url,
     get_video_encoder,
     get_video_max_height,
     set_acoustid_api_key,
@@ -104,8 +107,12 @@ from app.core.settings import (
     set_separation_quality,
     set_stem_storage,
     set_transcribe_lyrics,
+    set_transcribe_remote_enabled,
+    set_transcribe_remote_token,
+    set_transcribe_remote_url,
     set_video_encoder,
     set_video_max_height,
+    transcribe_remote_token_mask,
 )
 from app.core.stems_location import (
     StemsLocationError,
@@ -511,6 +518,16 @@ def _settings_payload() -> dict[str, object]:
         # characters, never the token.
         "discogs_token_set": discogs_token_hint() is not None,
         "discogs_token_tail": discogs_token_hint(),
+        # A transcription server the user runs on another machine
+        # (docs/transcription-server.md). Unset by default: nothing is sent
+        # anywhere. The address is shown as typed; the token never is, only
+        # whether there is one and a masked form ending in its last four
+        # characters. `enabled` is false without an address, whatever the
+        # switch was left on.
+        "transcribe_remote_url": get_transcribe_remote_url(),
+        "transcribe_remote_enabled": get_transcribe_remote_enabled(),
+        "transcribe_remote_token_set": get_transcribe_remote_token() is not None,
+        "transcribe_remote_token_masked": transcribe_remote_token_mask(),
         "port": get_port(),
         # The user's choice ("auto" | "cuda" | "mps" | "cpu") drives the UI
         # select; the resolved value shows what jobs will actually run on;
@@ -679,6 +696,32 @@ async def update_settings(request: Request) -> dict[str, object]:
         except ValueError:
             # A fixed message: the rejected value is the user's token.
             raise HTTPException(status_code=422, detail="invalid Discogs token") from None
+    if "transcribe_remote_url" in body:
+        value = body["transcribe_remote_url"]
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(status_code=422, detail="invalid transcription server address")
+        try:
+            set_transcribe_remote_url(value)
+        except ValueError as e:
+            # The sentences say what an address is; none repeats what was typed.
+            raise HTTPException(status_code=422, detail=str(e)) from None
+    if "transcribe_remote_token" in body:
+        value = body["transcribe_remote_token"]
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(status_code=422, detail="invalid transcription server token")
+        try:
+            set_transcribe_remote_token(value)
+        except ValueError:
+            # A fixed message: the rejected value is the user's token.
+            raise HTTPException(
+                status_code=422, detail="invalid transcription server token"
+            ) from None
+    if "transcribe_remote_enabled" in body:
+        if not isinstance(body["transcribe_remote_enabled"], bool):
+            raise HTTPException(
+                status_code=422, detail="transcribe_remote_enabled must be a boolean"
+            )
+        set_transcribe_remote_enabled(body["transcribe_remote_enabled"])
     if "demucs_device" in body:
         try:
             set_demucs_device(str(body["demucs_device"]))
@@ -713,6 +756,59 @@ async def update_settings(request: Request) -> dict[str, object]:
             raise HTTPException(status_code=422, detail=str(e)) from None
     # Off the event loop: the payload can run nvidia-smi (app/core/device_reason.py).
     return await asyncio.to_thread(_settings_payload)
+
+
+@app.post("/api/settings/transcription-server/test", tags=["settings"])
+async def test_transcription_server(request: Request) -> dict[str, object]:
+    """Ask a transcription server what it is, without saving anything.
+
+    JSON ``{url?, token?}``: the address and token typed in Settings, each
+    falling back to the saved one when left out, so a saved server can be
+    tested without typing its token again. Answers ``{ok: true, host,
+    version, device, transcribers, busy}``, or ``{ok: false, reason,
+    message}`` with one of the remote reason codes
+    (app/core/transcription_outcome.py). 422 when there is no address to try
+    or one of the two is not what it should be. No audio is sent."""
+    from app.core.remote_protocol import token_ok
+    from app.core.settings import check_transcribe_remote_url, remote_host
+    from app.core.transcription_outcome import message_for
+    from app.pipeline import notes_remote
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    url, token = body.get("url"), body.get("token")
+    if url is not None and not isinstance(url, str):
+        raise HTTPException(status_code=422, detail="invalid transcription server address")
+    if token is not None and not isinstance(token, str):
+        raise HTTPException(status_code=422, detail="invalid transcription server token")
+    url = (url or "").strip() or get_transcribe_remote_url()
+    if not url:
+        raise HTTPException(status_code=422, detail="no transcription server address to test")
+    try:
+        url = check_transcribe_remote_url(url)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    token = (token or "").strip()
+    if token and not token_ok(token):
+        # A fixed message: the rejected value is the user's token.
+        raise HTTPException(status_code=422, detail="invalid transcription server token")
+    token = token or get_transcribe_remote_token() or ""
+    try:
+        info = await asyncio.to_thread(notes_remote.health, url, token)
+    except notes_remote.LinkError as e:
+        return {"ok": False, "reason": e.code, "message": message_for(e.code)}
+    return {
+        "ok": True,
+        "host": remote_host(url),
+        "version": info["version"],
+        "device": info["device"],
+        "transcribers": info["transcribers"],
+        "busy": info["busy"],
+    }
 
 
 _ACTIVE_JOB_STATUSES = ("queued", "downloading", "analyzing", "separating", "processing")

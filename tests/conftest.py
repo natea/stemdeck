@@ -216,6 +216,11 @@ def _isolate_network_settings(tmp_path, monkeypatch):
     # STEMDECK_AUTO_SECTIONS=0 in their shell must not change what the pipeline
     # tests assert; the tests that care set it themselves.
     monkeypatch.delenv("STEMDECK_AUTO_SECTIONS", raising=False)
+    # A transcription server is env-seeded as well. One exported in a
+    # developer's shell must never be sent a test's audio; the tests that want
+    # a server start their own on loopback.
+    monkeypatch.delenv("STEMDECK_TRANSCRIBE_REMOTE_URL", raising=False)
+    monkeypatch.delenv("STEMDECK_TRANSCRIBE_REMOTE_TOKEN", raising=False)
     _settings._state = None  # force a fresh load from the isolated path
     yield
     _settings._state = None

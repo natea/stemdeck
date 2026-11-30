@@ -1596,12 +1596,15 @@
         </button>
         <h2 id="transcribeTitle" data-i18n="transcribe.title">Transcribe to notes</h2>
         <p class="transcribe-hint" data-i18n="transcribe.hint">Each stem is transcribed by the model that suits it. The first run downloads the models (about 700 MB). A song takes from a few minutes to half an hour or more: busy guitar and keyboard parts are the slowest.</p>
+        <p class="transcribe-where" id="transcribeWhere" role="note" hidden></p>
         <div class="transcribe-stems" id="transcribeStems" role="group" aria-labelledby="transcribeTitle"></div>
         <div class="transcribe-actions">
           <button class="about-link about-link-primary" id="transcribeStart" type="button" data-i18n="transcribe.start">Transcribe</button>
           <button class="about-link about-link-secondary" id="transcribeCancel" type="button" data-i18n="transcribe.cancel" hidden>Cancel</button>
         </div>
+        <p class="transcribe-finished" id="transcribeFinished" role="status" hidden></p>
         <p class="transcribe-error" id="transcribeError" role="alert" hidden></p>
+        <button class="about-link about-link-secondary transcribe-run-local" id="transcribeRunLocal" type="button" data-i18n="transcribe.runLocal" hidden>Run on this computer instead</button>
         <div class="transcribe-downloads" id="transcribeDownloads" hidden>
           <p class="transcribe-warning" id="transcribeWarning" role="status" hidden></p>
           <label class="transcribe-parts">
